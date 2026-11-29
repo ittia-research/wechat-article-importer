@@ -139,7 +139,27 @@ function wp_generate_attachment_metadata( $attachment_id, $filepath ) {
 }
 function wp_update_attachment_metadata( $attachment_id, $metadata ) {
 	$GLOBALS['wai_test_updated_attachment_metadata'][] = func_get_args();
+	$GLOBALS['wai_test_attachment_metadata'][ $attachment_id ] = $metadata;
 	return true;
+}
+function wp_get_attachment_metadata( $attachment_id ) {
+	return $GLOBALS['wai_test_attachment_metadata'][ $attachment_id ] ?? false;
+}
+function attachment_url_to_postid( $url ) {
+	$prefix = wp_upload_dir()['baseurl'] . '/';
+	if ( 0 !== strpos( $url, $prefix ) ) {
+		return 0;
+	}
+	foreach ( $GLOBALS['wai_test_attached_files'] ?? array() as $attachment_id => $filepath ) {
+		if ( _wp_relative_upload_path( $filepath ) === substr( $url, strlen( $prefix ) ) ) {
+			return $attachment_id;
+		}
+	}
+	return 0;
+}
+function _wp_relative_upload_path( $path ) {
+	$basedir = $GLOBALS['wai_test_upload_basedir'] ?? '';
+	return '' !== $basedir && 0 === strpos( $path, $basedir . '/' ) ? substr( $path, strlen( $basedir ) + 1 ) : $path;
 }
 class WP_Error {
 	private $message;
@@ -802,6 +822,63 @@ $pull_import = wai_prepare_import_content(
 assert_contains( '<p style="margin:0px 0px 0;padding:0px"><span style="letter-spacing:0.6px">first line</span></p><p style="margin:0px 0px 0;padding:0px"><span style="letter-spacing:0.6px">second line</span></p>', $pull_import, 'an import stops paragraphs from pulling into each other' );
 assert_contains( '<p style="margin:0px 0px 0">', $pull_import, 'a blank-line paragraph stops pulling too' );
 assert_contains( 'margin-top:-1em', $pull_import, 'a decorative section keeps its negative margin' );
+
+// Attachment image attributes: an image names its attachment and size, so WordPress can lazy-load it and offer smaller sizes.
+$media_dir = sys_get_temp_dir() . '/wai-media-test-' . uniqid( '', true );
+mkdir( $media_dir . '/2026/04', 0777, true );
+file_put_contents( $media_dir . '/2026/04/measured.gif', 'GIF89a' . pack( 'vv', 640, 480 ) . "\0\0\0;" );
+file_put_contents( $media_dir . '/2026/04/broken.gif', 'not an image' );
+$GLOBALS['wai_test_upload_basedir']      = $media_dir;
+$GLOBALS['wai_test_attached_files']      = array(
+	501 => $media_dir . '/2026/04/with-meta.jpg',
+	502 => $media_dir . '/2026/04/measured.gif',
+	503 => $media_dir . '/2026/04/broken.gif',
+);
+$GLOBALS['wai_test_attachment_metadata'] = array(
+	501 => array( 'width' => 1080, 'height' => 720, 'file' => '2026/04/with-meta.jpg', 'sizes' => array( 'medium' => array() ) ),
+);
+$with_meta_url = 'https://example.test/wp-content/uploads/2026/04/with-meta.jpg';
+$measured_url  = 'https://example.test/wp-content/uploads/2026/04/measured.gif';
+
+assert_true( array( 'class' => 'raw-image wp-image-501', 'width' => '1080', 'height' => '720' ) === wai_get_attachment_image_attributes( $with_meta_url, 'raw-image', false ), 'an attachment image gets its wp-image class and the size from its metadata' );
+assert_true( array( 'class' => 'wp-image-501', 'width' => '1080', 'height' => '720' ) === wai_get_attachment_image_attributes( $with_meta_url, null, false ), 'an image without a class gets only the wp-image class' );
+assert_true( array( 'class' => 'raw-image wp-image-501' ) === wai_get_attachment_image_attributes( $with_meta_url, 'raw-image', true ), 'an image that has a width or height keeps it' );
+assert_true( array() === wai_get_attachment_image_attributes( $with_meta_url, 'alignnone wp-image-77', false ), 'an image that already names an attachment stays as it is' );
+assert_true( array() === wai_get_attachment_image_attributes( 'https://example.test/wp-content/uploads/2026/04/with-meta-300x200.jpg', '', false ), 'a smaller size is not the attachment file, so its image stays as it is' );
+assert_true( array() === wai_get_attachment_image_attributes( $source_image, '', false ), 'an image from another host stays as it is' );
+assert_true( array() === wai_get_attachment_image_attributes( '', '', false ), 'an image without a src stays as it is' );
+
+assert_true( array( 'class' => 'wp-image-502', 'width' => '640', 'height' => '480' ) === wai_get_attachment_image_attributes( $measured_url, '', false ), 'an attachment without metadata is measured from its file' );
+assert_true( ! isset( $GLOBALS['wai_test_attachment_metadata'][502] ), 'measuring an image does not write its metadata' );
+assert_true( wai_record_attachment_dimensions( 502 ), 'the dimensions of an attachment without metadata are recorded' );
+assert_true( array( 'sizes' => array(), 'width' => 640, 'height' => 480, 'file' => '2026/04/measured.gif' ) === $GLOBALS['wai_test_attachment_metadata'][502], 'recorded metadata holds the file and its size, and no smaller sizes' );
+$GLOBALS['wai_test_updated_attachment_metadata'] = array();
+assert_true( wai_record_attachment_dimensions( 501 ) && array() === $GLOBALS['wai_test_updated_attachment_metadata'], 'metadata that has the dimensions is not written again' );
+assert_true( ! wai_record_attachment_dimensions( 503 ) && ! isset( $GLOBALS['wai_test_attachment_metadata'][503] ), 'a file that is not a readable image records nothing' );
+assert_true( array() === wai_get_attachment_image_attributes( 'https://example.test/wp-content/uploads/2026/04/broken.gif', '', false ), 'an image whose size is unknown stays as it is' );
+
+$attached_import = wai_prepare_import_content(
+	'<section><img class="rich_pages wxw-img" data-src="' . htmlspecialchars( $source_image, ENT_QUOTES ) . '" data-w="1080" src="" style="max-width: 100%; width: 100%;"></section>'
+	. '<section><img class="raw-image" data-src="' . $gif_url . '"></section>',
+	array( $source_image => $with_meta_url, $gif_url => $measured_url )
+);
+assert_contains( '<img src="' . $with_meta_url . '" style="max-width:100%;width:100%" class="wp-image-501" width="1080" height="720">', $attached_import, 'an import ties each downloaded image to its attachment' );
+assert_contains( '<img class="raw-image wp-image-502" src="' . $measured_url . '" width="640" height="480">', $attached_import, 'an import ties a fast-downloaded image to its attachment too' );
+
+$GLOBALS['wai_test_upload_dir']          = $media_dir . '/2026/04';
+$GLOBALS['wai_test_next_attachment_id']  = 504;
+$GLOBALS['wai_test_get_posts_results']   = array();
+$GLOBALS['wai_test_attachment_metadata'] = array();
+assert_true( 504 === wai_create_imported_attachment_from_image_data( $gif_url, 'GIF89a' . pack( 'vv', 320, 200 ) . "\0\0\0;", 0, null, false ), 'a fast download creates its attachment' );
+assert_true( 320 === $GLOBALS['wai_test_attachment_metadata'][504]['width'] && 200 === $GLOBALS['wai_test_attachment_metadata'][504]['height'] && array() === $GLOBALS['wai_test_attachment_metadata'][504]['sizes'], 'a fast download records the image size without smaller sizes' );
+$GLOBALS['wai_test_get_posts_results'] = array( 502 );
+assert_true( 502 === wai_create_imported_attachment_from_image_data( $gif_url, file_get_contents( $media_dir . '/2026/04/measured.gif' ), 0, null, false ) && 640 === $GLOBALS['wai_test_attachment_metadata'][502]['width'], 'reusing an attachment without metadata records its size' );
+foreach ( array_merge( glob( $media_dir . '/2026/04/*' ), array( $media_dir . '/2026/04', $media_dir . '/2026', $media_dir ) ) as $media_path ) {
+	is_dir( $media_path ) ? rmdir( $media_path ) : unlink( $media_path );
+}
+unset( $GLOBALS['wai_test_upload_basedir'], $GLOBALS['wai_test_upload_dir'], $GLOBALS['wai_test_next_attachment_id'], $GLOBALS['wai_test_get_posts_results'] );
+$GLOBALS['wai_test_attached_files']      = array();
+$GLOBALS['wai_test_attachment_metadata'] = array();
 
 $html = '<html><head><meta property="og:image" content="https://mmbiz.qpic.cn/cover/0?wx_fmt=jpeg" /></head><body><h1 id="activity-name"> 今日谷雨，宜开封 </h1><div class="rich_media_content" id="js_content">' . $fixture . '</div><script>var ct = "1713625275";</script></body></html>';
 $article = wai_parse_wechat_article_html( $html );
