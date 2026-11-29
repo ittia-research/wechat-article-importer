@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       WeChat Article Importer
  * Description:       Import WeChat Official Account articles into WordPress drafts, including content, featured images, and inline images.
- * Version:           0.3.2
+ * Version:           0.3.3
  * Author:            ITTIA
  * Author URI:        https://github.com/ittia-research
  * License:           GPLv2
@@ -17,7 +17,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-const WAI_VERSION = '0.3.2';
+const WAI_VERSION = '0.3.3';
 const WAI_SOURCE_URL_META = '_wai_import_source_url';
 const WAI_CONTENT_HASH_META = '_wai_import_content_hash';
 const WAI_ATTACHMENT_CONTENT_MD5_META = '_wai_attachment_content_md5';
@@ -803,6 +803,7 @@ function wai_prepare_import_content( $content_html, $processed_images = array() 
 	wai_normalize_blank_blocks( $doc );
 	wai_remove_wrapper_side_inset_from_tree( $doc );
 	wai_remove_paragraph_pull_from_tree( $doc );
+	wai_add_attachment_image_attributes_to_tree( $doc );
 
 	$content = wai_get_body_inner_html( $doc );
 	if ( ! empty( $processed_images ) ) {
@@ -1512,6 +1513,116 @@ function wai_parse_pixel_length( $value ) {
 	}
 	$length = (float) $matches[1];
 	return ( 0.0 === $length || ! empty( $matches[2] ) ) ? $length : null;
+}
+
+/**
+ * Ties each image to its media library attachment.
+ *
+ * @param DOMDocument $doc Document.
+ * @return void
+ */
+function wai_add_attachment_image_attributes_to_tree( DOMDocument $doc ) {
+	foreach ( iterator_to_array( $doc->getElementsByTagName( 'img' ) ) as $img ) {
+		$attributes = wai_get_attachment_image_attributes(
+			$img->getAttribute( 'src' ),
+			$img->getAttribute( 'class' ),
+			$img->hasAttribute( 'width' ) || $img->hasAttribute( 'height' )
+		);
+		foreach ( $attributes as $name => $value ) {
+			$img->setAttribute( $name, $value );
+		}
+	}
+}
+
+/**
+ * The attributes that tie an image to its media library attachment: the
+ * `wp-image-{ID}` class and the file's width and height, as the editor writes
+ * them for an inserted image.
+ *
+ * WordPress reads them when it shows a post. With them it lazy-loads the images
+ * below the first screen, lists the attachment's smaller sizes in srcset and
+ * keeps each image's space before it loads. Without them every image of an
+ * article downloads in full as soon as the page opens.
+ *
+ * Only an image whose src is the full-size file of an attachment with known
+ * dimensions changes. An image that already names an attachment stays as it is,
+ * and one that has a width or height keeps it. The caller reads and writes the
+ * attributes, since the rule is shared by a DOM walk at import time and a tag
+ * processor walk over stored posts.
+ *
+ * @param string|null $src            The image's src.
+ * @param string|null $class          The image's class attribute.
+ * @param bool        $has_dimensions Whether the image has a width or height attribute.
+ * @return array<string,string> Attribute values to set; empty when the image stays as it is.
+ */
+function wai_get_attachment_image_attributes( $src, $class, $has_dimensions ) {
+	$class = (string) $class;
+	if ( ! is_string( $src ) || '' === $src || preg_match( '/(?:^|\s)wp-image-\d+(?:\s|$)/i', $class ) ) {
+		return array();
+	}
+
+	$attachment_id = (int) attachment_url_to_postid( $src );
+	$size          = $attachment_id > 0 ? wai_get_attachment_image_size( $attachment_id ) : null;
+	if ( null === $size ) {
+		return array();
+	}
+
+	$attributes = array( 'class' => wai_append_class_name( $class, 'wp-image-' . $attachment_id ) );
+	if ( ! $has_dimensions ) {
+		$attributes['width']  = (string) $size[0];
+		$attributes['height'] = (string) $size[1];
+	}
+	return $attributes;
+}
+
+/**
+ * The width and height of an attachment's full-size file: from its metadata, or
+ * from the file itself when the metadata has none. Attachments saved without
+ * thumbnails before 0.3.3 have no metadata.
+ *
+ * @param int $attachment_id Attachment ID.
+ * @return int[]|null Width and height in pixels, or null when the file is not a readable image.
+ */
+function wai_get_attachment_image_size( $attachment_id ) {
+	$metadata = wp_get_attachment_metadata( $attachment_id );
+	if ( ! empty( $metadata['width'] ) && ! empty( $metadata['height'] ) ) {
+		return array( (int) $metadata['width'], (int) $metadata['height'] );
+	}
+
+	$filepath = get_attached_file( $attachment_id );
+	$size     = is_string( $filepath ) && is_file( $filepath ) ? getimagesize( $filepath ) : false;
+	return $size && $size[0] > 0 && $size[1] > 0 ? array( (int) $size[0], (int) $size[1] ) : null;
+}
+
+/**
+ * Records the dimensions of an attachment whose metadata has none, as WordPress
+ * records them before it makes smaller sizes: no size is added and the file
+ * stays as it is, so its content MD5 still finds it.
+ *
+ * @param int $attachment_id Attachment ID.
+ * @return bool Whether the attachment's metadata now has its width and height.
+ */
+function wai_record_attachment_dimensions( $attachment_id ) {
+	$metadata = wp_get_attachment_metadata( $attachment_id );
+	if ( ! empty( $metadata['width'] ) && ! empty( $metadata['height'] ) ) {
+		return true;
+	}
+
+	$size = wai_get_attachment_image_size( $attachment_id );
+	if ( null === $size ) {
+		return false;
+	}
+
+	$metadata = array_merge(
+		array( 'sizes' => array() ),
+		is_array( $metadata ) ? $metadata : array(),
+		array(
+			'width'  => $size[0],
+			'height' => $size[1],
+			'file'   => _wp_relative_upload_path( get_attached_file( $attachment_id ) ),
+		)
+	);
+	return false !== wp_update_attachment_metadata( $attachment_id, $metadata );
 }
 
 /**
@@ -2730,7 +2841,7 @@ function wai_sideload_image( $image_url, $post_id, $cookie_jar_path, $desc = nul
  * @param string      $image_data          Raw image bytes.
  * @param int         $post_id             Parent post ID.
  * @param string|null $desc                Attachment title override.
- * @param bool        $generate_thumbnails Whether to generate attachment metadata.
+ * @param bool        $generate_thumbnails Whether WordPress makes the smaller sizes. The dimensions are recorded either way.
  * @return int|WP_Error
  */
 function wai_create_imported_attachment_from_image_data( $image_url, $image_data, $post_id, $desc = null, $generate_thumbnails = false ) {
@@ -2756,6 +2867,7 @@ function wai_create_imported_attachment_from_image_data( $image_url, $image_data
 	$existing_attachment_id = wai_find_attachment_by_content_md5( $content_md5 );
 	if ( $existing_attachment_id ) {
 		wai_record_attachment_content_md5( $existing_attachment_id, $content_md5 );
+		wai_record_attachment_dimensions( $existing_attachment_id );
 		return $existing_attachment_id;
 	}
 
@@ -2800,6 +2912,8 @@ function wai_create_imported_attachment_from_image_data( $image_url, $image_data
 		$attachment_data = wp_generate_attachment_metadata( $attachment_id, $filepath );
 		wp_update_attachment_metadata( $attachment_id, $attachment_data );
 	}
+	// The content names the image's size, so even a fast download needs it.
+	wai_record_attachment_dimensions( $attachment_id );
 
 	return $attachment_id;
 }

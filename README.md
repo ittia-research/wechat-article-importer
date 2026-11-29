@@ -35,13 +35,15 @@ The plugin writes these custom WordPress post-meta keys:
 | Attachment | `_wai_source_image_url` | Sanitized source WeChat image URL | Preserves the remote WeChat image URL for media files newly uploaded by this importer. |
 
 When an imported image becomes the featured image, WordPress also stores the
-standard `_thumbnail_id` relationship for the imported post. If thumbnail
-generation is enabled, WordPress may update its normal attachment metadata; the
+standard `_thumbnail_id` relationship for the imported post. Every imported
+attachment gets WordPress's normal attachment metadata: with thumbnail
+generation, WordPress makes it with the smaller sizes; without, the importer
+records only the file's width and height and leaves the file as it is. The
 custom plugin-specific attachment hash remains `_wai_attachment_content_md5`.
 
 ## Import cleanup strategy
 
-The importer stores a WordPress-stable version of the WeChat article HTML rather than the raw source. It keeps layout-critical inline styles, localizes image/background URLs, converts invalid block-wrapping image links to editor-stable image links, rewrites intentional blank spacers, including blank-line sections that TinyMCE would save empty, into retained inline markers that keep the spacer's number of lines, replaces WeChat placeholder SVGs with hidden standard spans, and removes WeChat-only/editor-only attributes and custom tags.
+The importer stores a WordPress-stable version of the WeChat article HTML rather than the raw source. It keeps layout-critical inline styles, localizes image/background URLs, ties each localized image to its attachment with the `wp-image-{ID}` class and the file's width and height (`wai_get_attachment_image_attributes()`) so WordPress lazy-loads it and lists its smaller sizes in srcset, converts invalid block-wrapping image links to editor-stable image links, rewrites intentional blank spacers, including blank-line sections that TinyMCE would save empty, into retained inline markers that keep the spacer's number of lines, replaces WeChat placeholder SVGs with hidden standard spans, and removes WeChat-only/editor-only attributes and custom tags.
 
 Typography that the site theme owns is removed by `wai_remove_site_typography()`, so imported articles follow the theme's font, body size and line spacing for each language instead of WeChat's phone layout:
 
@@ -158,7 +160,7 @@ binaries:
 xgettext --from-code=UTF-8 --language=PHP \
   --keyword=__ --keyword=_e --keyword=esc_html_e --keyword=esc_attr_e \
   --add-comments=translators: \
-  --package-name='WeChat Article Importer' --package-version='0.3.2' \
+  --package-name='WeChat Article Importer' --package-version='0.3.3' \
   --msgid-bugs-address='https://github.com/ittia-research' \
   --copyright-holder='ITTIA' \
   --output=languages/wechat-article-importer.pot \
