@@ -648,7 +648,7 @@ assert_true( 'font-size:10pt' === wai_remove_site_typography( 'font-size:10pt', 
 assert_true( 'font-size:24px' === wai_remove_site_typography( 'font-size:24px', $no_inherited )['style'], 'display size stays' );
 assert_true( wai_remove_site_typography( 'font-size:13px', $no_inherited )['inherited']['font-size'], 'a kept size is passed on to children' );
 
-$inside_caption = array( 'font-size' => true, 'line-height' => false );
+$inside_caption = array( 'font-size' => true, 'line-height' => false, 'fixed-line-height' => false );
 assert_true( 'font-size:15px' === wai_remove_site_typography( 'font-size:15px', $inside_caption )['style'], 'body size stays inside an ancestor that keeps a different size' );
 
 assert_true( 'color:red' === wai_remove_site_typography( 'line-height:2.2;color:red', $no_inherited )['style'], 'text line spacing is removed' );
@@ -716,14 +716,20 @@ $typography_clean = wai_prepare_import_content(
 assert_contains( '<section style="letter-spacing:0.6px;text-align:justify"><p style="margin:0px">body text</p>', $typography_clean, 'imports drop WeChat font, body size and line spacing, and unwrap spans left without styles' );
 assert_contains( '<section style="line-height:0"><span style="line-height:1.75;font-size:15px">over image</span></section>', $typography_clean, 'imports keep line spacing under an image wrapper, and the size it spaces' );
 
-// A size goes only where the theme's line spacing applies too: a kept unitless
-// line-height under the article size would space lines wider than either design.
-$image_wrapper_inherited = array( 'font-size' => false, 'line-height' => true );
-assert_true( 'font-size:15px;line-height:2.2' === wai_remove_site_typography( 'font-size:15px;line-height:2.2', $image_wrapper_inherited )['style'], 'a body size stays with the line spacing kept under an ancestor\'s line-height' );
-assert_true( 'font-size:16px' === wai_remove_site_typography( 'font-size:16px', $image_wrapper_inherited )['style'], 'a body size stays where an ancestor keeps the line spacing' );
-assert_true( 'font-size:16px;line-height:2em;height:2em' === wai_remove_site_typography( 'font-size:16px;line-height:2em;height:2em', $no_inherited )['style'], 'a body size stays with line spacing that centres text in a fixed height' );
-assert_true( 'font-size:16px;line-height:0;line-height:2' === wai_remove_site_typography( 'font-size:16px;line-height:0;line-height:2', $no_inherited )['style'], 'a body size stays with a repeated line-height' );
-assert_true( 'font-size:16px;line-height:1.2' === wai_remove_site_typography( 'font-size:16px;line-height:1.2', $no_inherited )['style'], 'a body size stays with line spacing outside the text range' );
+// Inside a box whose kept line-height is not text spacing, such as an image wrapper's
+// line-height:0, the theme's spacing cannot reach the text, so a body size stays with
+// WeChat's spacing; under the article size that spacing would set lines wider than
+// either design. Where the nearest kept line-height is text spacing, the size goes.
+assert_true( $image_wrapper['inherited']['fixed-line-height'] && ! $no_inherited['fixed-line-height'], 'a kept line-height that is not text spacing makes a box for the children' );
+assert_true( 'font-size:15px;line-height:2.2' === wai_remove_site_typography( 'font-size:15px;line-height:2.2', $image_wrapper['inherited'] )['style'], 'a body size stays with its line spacing inside a box' );
+assert_true( 'font-size:16px' === wai_remove_site_typography( 'font-size:16px', $image_wrapper['inherited'] )['style'], 'a body size stays inside a box' );
+$text_box = wai_remove_site_typography( 'line-height:2.2', $image_wrapper['inherited'] );
+assert_true( ! $text_box['inherited']['fixed-line-height'], 'text spacing kept inside a box makes text again' );
+assert_true( '' === wai_remove_site_typography( 'font-size:15px', $text_box['inherited'] )['style'], 'the nearest kept line-height decides: a body size under kept text spacing goes' );
+$wechat_paragraph = wai_remove_site_typography( 'min-height:1em;font-size:16px;line-height:1.75em', $no_inherited );
+assert_true( 'min-height:1em;line-height:1.75em' === $wechat_paragraph['style'] && ! $wechat_paragraph['inherited']['fixed-line-height'], 'a paragraph that keeps its text spacing for a minimum height loses its body size' );
+assert_true( '' === wai_remove_site_typography( 'font-size:16px', $wechat_paragraph['inherited'] )['style'], 'a body size under a paragraph that keeps text spacing goes' );
+assert_true( 'line-height:2em;height:2em' === wai_remove_site_typography( 'font-size:16px;line-height:2em;height:2em', $no_inherited )['style'], 'a body size goes from a box that centres text in a fixed height' );
 assert_true( '' === wai_remove_site_typography( 'font-size:16px;line-height:2', $no_inherited )['style'], 'a body size and text line spacing go together' );
 // The intro box of a WeChat template: its text box restores line spacing under a line-height:0 wrapper.
 assert_contains(

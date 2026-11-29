@@ -33,8 +33,9 @@ const WAI_IMPORT_CAPABILITY = 'wai_import_wechat_articles';
 const WAI_CAPABILITY_VERSION = '1';
 const WAI_CAPABILITY_VERSION_OPTION = 'wai_capability_version';
 const WAI_NO_INHERITED_TYPOGRAPHY = array(
-	'font-size'   => false,
-	'line-height' => false,
+	'font-size'         => false,
+	'line-height'       => false,
+	'fixed-line-height' => false,
 );
 // The widest horizontal padding, in pixels, that counts as an edge inset on a top-level wrapper.
 const WAI_MAX_WRAPPER_SIDE_INSET = 16;
@@ -1605,8 +1606,9 @@ function wai_clean_dom_tree( DOMDocument $doc ) {
  * Removes theme-owned typography from every inline style, top down, so each element
  * knows which inheritable properties its ancestors keep.
  *
- * @param DOMNode                                $node      Parent node.
- * @param array{font-size:bool,line-height:bool} $inherited What the node's ancestors keep.
+ * @param DOMNode                                                        $node      Parent node.
+ * @param array{font-size:bool,line-height:bool,fixed-line-height:bool} $inherited What the node's
+ *     ancestors keep, see wai_remove_site_typography().
  * @return void
  */
 function wai_remove_site_typography_from_tree( DOMNode $node, array $inherited ) {
@@ -1636,15 +1638,18 @@ function wai_remove_site_typography_from_tree( DOMNode $node, array $inherited )
  * removed only where the inherited theme value can take its place:
  *
  * - font-family, always.
+ * - font-size, when it is a body text size (14-18px), no ancestor keeps a
+ *   size, and the nearest ancestor that keeps a line-height keeps text
+ *   spacing, if any does. The text then gets the article size rather than a
+ *   caption size. Inside a box whose line-height is not text spacing, such as
+ *   an image wrapper's line-height:0, the theme's spacing cannot reach the
+ *   text, which keeps WeChat's spacing; it keeps the size that spacing was set
+ *   for too, or the lines under the article size would be spaced further apart
+ *   than either WeChat or the theme spaces them.
  * - line-height, when it is text spacing (1.5-2.5, unitless or em), the
  *   element keeps no height that the spacing centres text in, and neither the
  *   element nor an ancestor keeps a size or a line-height (such as an image
  *   wrapper's line-height:0, which a removed child value would then inherit).
- * - font-size, when it is a body text size (14-18px), no ancestor keeps a
- *   size, and the line spacing that applies is the theme's too: the element's
- *   own line-height goes, or it has none and no ancestor keeps one. A kept
- *   line spacing was set for the kept size; under the article size it would
- *   space the lines further apart than either WeChat or the theme does.
  *
  * A style with a `font` shorthand keeps all of its typography, and its
  * children count as keeping a size and line-height. A size or line-height
@@ -1652,10 +1657,11 @@ function wai_remove_site_typography_from_tree( DOMNode $node, array $inherited )
  * priority. Letter spacing and justified alignment stay: they suit Chinese
  * text, and a theme can override them for other languages with !important.
  *
- * @param string                                 $style     Inline CSS.
- * @param array{font-size:bool,line-height:bool} $inherited Whether an ancestor keeps each property.
- * @return array{style:string,inherited:array{font-size:bool,line-height:bool}} The remaining CSS,
- *     unchanged when nothing is removed, and what the element's children inherit.
+ * @param string                                                         $style     Inline CSS.
+ * @param array{font-size:bool,line-height:bool,fixed-line-height:bool} $inherited Whether an ancestor keeps
+ *     each property, and whether the nearest one that keeps a line-height keeps one that is not text spacing.
+ * @return array{style:string,inherited:array{font-size:bool,line-height:bool,fixed-line-height:bool}}
+ *     The remaining CSS, unchanged when nothing is removed, and what the element's children inherit.
  */
 function wai_remove_site_typography( $style, array $inherited ) {
 	$declarations = wai_parse_style_declarations( $style );
@@ -1668,23 +1674,11 @@ function wai_remove_site_typography( $style, array $inherited ) {
 		return array(
 			'style'     => $style,
 			'inherited' => array(
-				'font-size'   => true,
-				'line-height' => true,
+				'font-size'         => true,
+				'line-height'       => true,
+				'fixed-line-height' => false,
 			),
 		);
-	}
-
-	// Whether the theme's line spacing can apply, as far as it depends on the
-	// line-height alone; a kept size keeps the line-height too, below.
-	$theme_spacing = ! $inherited['line-height'];
-	foreach ( $declarations as $declaration ) {
-		if ( 'line-height' === $declaration['property'] ) {
-			$theme_spacing = $theme_spacing
-				&& 1 === $counts['line-height']
-				&& ! $sets_height
-				&& ! $inherited['font-size']
-				&& wai_is_text_line_height( $declaration['value'] );
-		}
 	}
 
 	$removed         = array();
@@ -1693,7 +1687,7 @@ function wai_remove_site_typography( $style, array $inherited ) {
 		if ( 'font-family' === $declaration['property'] ) {
 			$removed[ $index ] = true;
 		} elseif ( 'font-size' === $declaration['property'] ) {
-			if ( $theme_spacing && 1 === $counts['font-size'] && ! $inherited['font-size'] && wai_is_body_font_size( $declaration['value'] ) ) {
+			if ( 1 === $counts['font-size'] && ! $inherited['font-size'] && ! $inherited['fixed-line-height'] && wai_is_body_font_size( $declaration['value'] ) ) {
 				$removed[ $index ] = true;
 			} else {
 				$keeps_font_size = true;
@@ -1702,20 +1696,30 @@ function wai_remove_site_typography( $style, array $inherited ) {
 	}
 
 	$keeps_line_height = false;
+	$fixed_line_height = $inherited['fixed-line-height'];
 	foreach ( $declarations as $index => $declaration ) {
 		if ( 'line-height' !== $declaration['property'] ) {
 			continue;
 		}
-		if ( $theme_spacing && ! $keeps_font_size ) {
+		if (
+			1 === $counts['line-height']
+			&& ! $sets_height
+			&& ! $keeps_font_size
+			&& ! $inherited['font-size']
+			&& ! $inherited['line-height']
+			&& wai_is_text_line_height( $declaration['value'] )
+		) {
 			$removed[ $index ] = true;
 		} else {
 			$keeps_line_height = true;
+			$fixed_line_height = ! wai_is_text_line_height( $declaration['value'] );
 		}
 	}
 
 	$children_inherit = array(
-		'font-size'   => $inherited['font-size'] || $keeps_font_size,
-		'line-height' => $inherited['line-height'] || $keeps_line_height,
+		'font-size'         => $inherited['font-size'] || $keeps_font_size,
+		'line-height'       => $inherited['line-height'] || $keeps_line_height,
+		'fixed-line-height' => $fixed_line_height,
 	);
 	if ( empty( $removed ) ) {
 		return array(
