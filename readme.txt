@@ -3,7 +3,7 @@ Contributors: ittia, xiaozhai001
 Tags: wechat, wordpress, import, 微信公众号文章, 采集, 导入
 Requires at least: 5.0
 Tested up to: 6.9
-Stable tag: 0.3.3
+Stable tag: 0.4.0
 Requires PHP: 7.4
 License: GPLv2
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -21,7 +21,7 @@ Paste a WeChat Official Account article URL and the plugin will fetch:
 * Featured image
 * Inline images, downloaded into the WordPress media library
 
-The importer runs as a multi-step admin AJAX flow so large articles can be processed without a single long blocking request. Before saving, it converts WeChat source HTML into WordPress-stable HTML: layout-critical inline styles are preserved, the article font, body text size and line spacing are left to the site theme, the side padding of a plain outer wrapper is removed, paragraphs no longer pull into each other with negative margins, image/background URLs are localized, each localized image names its attachment and size so WordPress lazy-loads it and offers its smaller sizes, invalid block-wrapping image links are normalized, intentional blank spacers are rewritten into editor-stable inline markers, placeholder SVGs are replaced, and WeChat-only custom tags/attributes are removed. Media de-duplication is site-wide through canonical attachment content MD5 metadata, not WeChat source URL hashes.
+The importer runs as a multi-step admin AJAX flow so large articles can be processed without a single long blocking request. Before saving, it converts WeChat source HTML into WordPress-stable HTML: layout-critical inline styles are preserved, the article font, body text size and line spacing are left to the site theme, the side padding of a plain outer wrapper is removed, paragraphs no longer pull into each other with negative margins, image/background URLs are localized, each localized image names its attachment and size so WordPress lazy-loads it and offers its smaller sizes, invalid block-wrapping image links are normalized, intentional blank spacers are rewritten into editor-stable markers, placeholder SVGs are replaced, and WeChat-only custom tags/attributes are removed. Links to other WeChat articles point at this site's copies of those articles, and on the site imported articles keep WeChat's carousels, columns and paragraph spacing. Media de-duplication is site-wide through canonical attachment content MD5 metadata, not WeChat source URL hashes.
 
 == Installation ==
 
@@ -54,6 +54,12 @@ New and regenerated attachments get `_wai_attachment_content_md5` automatically.
 Media files newly uploaded by this importer get `_wai_imported_attachment=1` plus `_wai_source_image_url` with the original WeChat image URL. The `_wai_attachment_content_md5` key is source-agnostic dedupe metadata and can also exist on manual uploads.
 
 == Changelog ==
+
+= 0.4.0 =
+* Links to other WeChat articles now point at this site's copies of those articles. An import records its article's key (`_wai_article_key`, `biz:mid:idx`); a link's article is the one published post holding the key, and a link can teach the key to the only post whose exact title it quotes. Short `/s/<token>` links are identified by the start of their page; the import screen lists those WeChat refused. On the site, links to site posts point at their published translations in the post's language.
+* Carousels and side-by-side columns no longer wrap their last slide to a new line, and paragraphs no longer get the theme's margins. For imported posts and their translations, a `the_content` filter after wpautop() removes the white space between section tags and gives each paragraph `margin:0`, as WeChat does. Stored content is not changed.
+* Empty decorative boxes, such as numbered-heading badges, rules and bands, no longer add a line of height. Their marker, and the marker of a floated placeholder SVG, now floats, so it makes no line box; blank paragraphs and line breaks keep their lines.
+* A text box inside a wrapper that keeps its line height (such as an image wrapper with `line-height: 0`) now keeps its font size with its line height, instead of keeping only the line height, which spaced lines far apart under the theme's size.
 
 = 0.3.3 =
 * Imported images now load lazily and at a fitting size. Each image keeps its attachment's `wp-image-{ID}` class and its width and height, as the editor writes them, so WordPress loads images only as the reader nears them, lists the smaller sizes in srcset and keeps each image's space while it loads. Before, every image of an article downloaded at full size as soon as the page opened.

@@ -249,7 +249,45 @@ jQuery(document).ready(function ($) {
                     );
 
                     var skippedImages = taskData.skipped_images || [];
-                    var notice = $('<div>').addClass('notice notice-' + (skippedImages.length ? 'warning' : 'success')).append(successParagraph);
+                    var uncheckedLinks = response.data.unchecked_links || [];
+                    var notice = $('<div>').addClass('notice notice-' + (skippedImages.length || uncheckedLinks.length ? 'warning' : 'success')).append(successParagraph);
+                    if (response.data.site_links) {
+                        notice.append(
+                            $('<p>').text(
+                                formatString(
+                                    i18n('site_links_template', '%s links to WeChat articles now point to their copies on this site.'),
+                                    [response.data.site_links]
+                                )
+                            )
+                        );
+                    }
+                    if (uncheckedLinks.length) {
+                        notice.append(
+                            $('<p>').text(
+                                formatString(
+                                    i18n('unchecked_links_template', '%s short WeChat links could not be checked and still point to WeChat.'),
+                                    [uncheckedLinks.length]
+                                )
+                            )
+                        );
+                        var uncheckedList = $('<ul>');
+                        uncheckedLinks.forEach(function (linkUrl) {
+                            uncheckedList.append(
+                                $('<li>').append(
+                                    $('<a>')
+                                        .attr('href', safeUrl(linkUrl))
+                                        .attr('target', '_blank')
+                                        .attr('rel', 'noopener noreferrer')
+                                        .text(linkUrl)
+                                )
+                            );
+                        });
+                        notice.append(
+                            $('<details>')
+                                .append($('<summary>').text(i18n('unchecked_links_heading', 'Unchecked links')))
+                                .append(uncheckedList)
+                        );
+                    }
                     if (skippedImages.length) {
                         notice.append(
                             $('<p>').text(

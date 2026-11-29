@@ -5,9 +5,9 @@
 #
 msgid ""
 msgstr ""
-"Project-Id-Version: WeChat Article Importer 0.3.3\n"
+"Project-Id-Version: WeChat Article Importer 0.4.0\n"
 "Report-Msgid-Bugs-To: https://github.com/ittia-research\n"
-"POT-Creation-Date: 2026-11-09 20:56+0800\n"
+"POT-Creation-Date: 2026-11-30 00:19+0800\n"
 "PO-Revision-Date: 2026-04-26 19:17+0800\n"
 "Last-Translator: ITTIA <hello@ittia.net>\n"
 "Language-Team: English (United States)\n"
@@ -17,123 +17,139 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
-#: wechat-article-importer.php:71 wechat-article-importer.php:361
+#: wechat-article-importer.php:85 wechat-article-importer.php:462
 msgid "WeChat Article Importer"
 msgstr "WeChat Article Importer"
 
-#: wechat-article-importer.php:72
+#: wechat-article-importer.php:86
 msgid "Import WeChat"
 msgstr "Import WeChat"
 
-#: wechat-article-importer.php:92
+#: wechat-article-importer.php:106
 msgid "Please enter a valid WeChat article URL."
 msgstr "Please enter a valid WeChat article URL."
 
-#: wechat-article-importer.php:93
+#: wechat-article-importer.php:107
 msgid "Parsing article..."
 msgstr "Parsing article..."
 
-#: wechat-article-importer.php:94
+#: wechat-article-importer.php:108
 msgid "Step 1/3: Parsing the article structure. Please wait..."
 msgstr "Step 1/3: Parsing the article structure. Please wait..."
 
-#: wechat-article-importer.php:95
+#: wechat-article-importer.php:109
 msgid "Failed to parse the article."
 msgstr "Failed to parse the article."
 
-#: wechat-article-importer.php:96
+#: wechat-article-importer.php:110
 msgid "A server error occurred while parsing the article."
 msgstr "A server error occurred while parsing the article."
 
-#: wechat-article-importer.php:97
+#: wechat-article-importer.php:111
 msgid "Download and process image"
 msgstr "Download and process image"
 
-#: wechat-article-importer.php:98
+#: wechat-article-importer.php:112
 msgid "Fast image download"
 msgstr "Fast image download"
 
 #. translators: 1: Image processing status, 2: Progress count, for example "1 / 5".
-#: wechat-article-importer.php:100
+#: wechat-article-importer.php:114
 #, php-format
 msgid "%1$s (%2$s)"
 msgstr "%1$s (%2$s)"
 
 #. translators: 1: Image processing status, 2: Progress count, for example "1 / 5".
-#: wechat-article-importer.php:102
+#: wechat-article-importer.php:116
 #, php-format
 msgid "Step 2/3: %1$s %2$s. Please keep this page open..."
 msgstr "Step 2/3: %1$s %2$s. Please keep this page open..."
 
-#: wechat-article-importer.php:103
+#: wechat-article-importer.php:117
 msgid "A server error occurred while downloading this image."
 msgstr "A server error occurred while downloading this image."
 
-#: wechat-article-importer.php:106
+#: wechat-article-importer.php:118
 msgid "The image was not saved with the article."
 msgstr "The image was not saved with the article."
 
-#: wechat-article-importer.php:104
+#: wechat-article-importer.php:119
 msgid "Creating post..."
 msgstr "Creating post..."
 
-#: wechat-article-importer.php:105
+#: wechat-article-importer.php:120
 msgid "Step 3/3: Images are processed. Finalizing and creating the post..."
 msgstr "Step 3/3: Images are processed. Finalizing and creating the post..."
 
 #. translators: %s: Linked "View or edit it here" text.
-#: wechat-article-importer.php:107
+#: wechat-article-importer.php:122
 #, php-format
 msgid "The article was imported as a draft. %s"
 msgstr "The article was imported as a draft. %s"
 
 #. translators: %s: Number of skipped images.
-#: wechat-article-importer.php:109
+#: wechat-article-importer.php:124
 #, php-format
 msgid ""
 "The article was imported as a draft, but %s images could not be downloaded."
 msgstr ""
 "The article was imported as a draft, but %s images could not be downloaded."
 
-#: wechat-article-importer.php:110
+#: wechat-article-importer.php:125
 msgid "Skipped image URLs"
 msgstr "Skipped image URLs"
 
-#: wechat-article-importer.php:111
+#. translators: %s: Number of links.
+#: wechat-article-importer.php:127
+#, php-format
+msgid "%s links to WeChat articles now point to their copies on this site."
+msgstr "%s links to WeChat articles now point to their copies on this site."
+
+#. translators: %s: Number of links.
+#: wechat-article-importer.php:129
+#, php-format
+msgid "%s short WeChat links could not be checked and still point to WeChat."
+msgstr "%s short WeChat links could not be checked and still point to WeChat."
+
+#: wechat-article-importer.php:130
+msgid "Unchecked links"
+msgstr "Unchecked links"
+
+#: wechat-article-importer.php:131
 msgid "View or edit it here"
 msgstr "View or edit it here"
 
-#: wechat-article-importer.php:112
+#: wechat-article-importer.php:132
 msgid "Failed to create the post."
 msgstr "Failed to create the post."
 
-#: wechat-article-importer.php:113
+#: wechat-article-importer.php:133
 msgid "A server error occurred while creating the post."
 msgstr "A server error occurred while creating the post."
 
 #. translators: %s: Import error message.
-#: wechat-article-importer.php:115
+#: wechat-article-importer.php:135
 #, php-format
 msgid "Import failed: %s"
 msgstr "Import failed: %s"
 
 #. translators: %s: Server debug details.
-#: wechat-article-importer.php:117
+#: wechat-article-importer.php:137
 #, php-format
 msgid "Server debug information: %s"
 msgstr "Server debug information: %s"
 
 #. translators: %s: Partial raw server response text.
-#: wechat-article-importer.php:119
+#: wechat-article-importer.php:139
 #, php-format
 msgid "Partial server response: %s"
 msgstr "Partial server response: %s"
 
-#: wechat-article-importer.php:120 wechat-article-importer.php:386
+#: wechat-article-importer.php:140 wechat-article-importer.php:487
 msgid "Start Import"
 msgstr "Start Import"
 
-#: wechat-article-importer.php:362
+#: wechat-article-importer.php:463
 msgid ""
 "Paste a WeChat Official Account article link to fetch the title, content, "
 "cover image, and inline images automatically, then save the result as a "
@@ -143,7 +159,7 @@ msgstr ""
 "cover image, and inline images automatically, then save the result as a "
 "WordPress draft."
 
-#: wechat-article-importer.php:363
+#: wechat-article-importer.php:464
 msgid ""
 "Imported content is converted into WordPress-stable HTML: layout styles are "
 "preserved, fonts, body text sizes and line spacing are left to the site "
@@ -155,23 +171,23 @@ msgstr ""
 "theme, and WeChat editor markers, empty attributes, and unstable placeholder "
 "elements are removed."
 
-#: wechat-article-importer.php:369
+#: wechat-article-importer.php:470
 msgid "Article URL"
 msgstr "Article URL"
 
-#: wechat-article-importer.php:370
+#: wechat-article-importer.php:471
 msgid "Paste the full https://mp.weixin.qq.com/... link"
 msgstr "Paste the full https://mp.weixin.qq.com/... link"
 
-#: wechat-article-importer.php:373
+#: wechat-article-importer.php:474
 msgid "Import options"
 msgstr "Import options"
 
-#: wechat-article-importer.php:378
+#: wechat-article-importer.php:479
 msgid "Generate thumbnails for imported images"
 msgstr "Generate thumbnails for imported images"
 
-#: wechat-article-importer.php:380
+#: wechat-article-importer.php:481
 msgid ""
 "Recommended. Disable this only if your server is slow or fails while "
 "importing articles with very large images."
@@ -179,17 +195,17 @@ msgstr ""
 "Recommended. Disable this only if your server is slow or fails while "
 "importing articles with very large images."
 
-#: wechat-article-importer.php:398 wechat-article-importer.php:448
-#: wechat-article-importer.php:501
+#: wechat-article-importer.php:499 wechat-article-importer.php:550
+#: wechat-article-importer.php:603
 msgid "Insufficient permissions."
 msgstr "Insufficient permissions."
 
-#: wechat-article-importer.php:402 wechat-article-importer.php:547
+#: wechat-article-importer.php:503 wechat-article-importer.php:655
 msgid "Article URL cannot be empty."
 msgstr "Article URL cannot be empty."
 
-#: wechat-article-importer.php:405 wechat-article-importer.php:550
-#: wechat-article-importer.php:616
+#: wechat-article-importer.php:506 wechat-article-importer.php:658
+#: wechat-article-importer.php:739
 msgid ""
 "Only WeChat Official Account article links from https://mp.weixin.qq.com/ "
 "are supported."
@@ -197,7 +213,7 @@ msgstr ""
 "Only WeChat Official Account article links from https://mp.weixin.qq.com/ "
 "are supported."
 
-#: wechat-article-importer.php:419 wechat-article-importer.php:563
+#: wechat-article-importer.php:520 wechat-article-importer.php:671
 msgid ""
 "Could not parse the article content. The link may be invalid or the WeChat "
 "page structure may have changed."
@@ -205,19 +221,19 @@ msgstr ""
 "Could not parse the article content. The link may be invalid or the WeChat "
 "page structure may have changed."
 
-#: wechat-article-importer.php:439
+#: wechat-article-importer.php:541
 msgid "Article parsed successfully. Preparing to download images..."
 msgstr "Article parsed successfully. Preparing to download images..."
 
-#: wechat-article-importer.php:456
+#: wechat-article-importer.php:558
 msgid "Task ID or image URL is invalid."
 msgstr "Task ID or image URL is invalid."
 
-#: wechat-article-importer.php:461 wechat-article-importer.php:510
+#: wechat-article-importer.php:563 wechat-article-importer.php:612
 msgid "The task has expired or does not exist."
 msgstr "The task has expired or does not exist."
 
-#: wechat-article-importer.php:465
+#: wechat-article-importer.php:567
 msgid ""
 "The image URL does not belong to the current import task or is not from an "
 "allowed WeChat image domain."
@@ -226,23 +242,23 @@ msgstr ""
 "allowed WeChat image domain."
 
 #. translators: %s: Image download error message.
-#: wechat-article-importer.php:478
+#: wechat-article-importer.php:580
 #, php-format
 msgid "Image download failed: %s"
 msgstr "Image download failed: %s"
 
-#: wechat-article-importer.php:505
+#: wechat-article-importer.php:607
 msgid "Task ID is invalid."
 msgstr "Task ID is invalid."
 
 #. translators: %s: Post creation error message.
-#: wechat-article-importer.php:521
+#: wechat-article-importer.php:624
 #, php-format
 msgid "Failed to create the post: %s"
 msgstr "Failed to create the post: %s"
 
 #. translators: %s: HTTP or cURL error message.
-#: wechat-article-importer.php:650
+#: wechat-article-importer.php:787
 #, php-format
 msgid ""
 "Could not fetch article content. The link may be invalid or the server may "
@@ -252,38 +268,38 @@ msgstr ""
 "have a network problem. %s"
 
 #. translators: %s: Current date and time.
-#: wechat-article-importer.php:676
+#: wechat-article-importer.php:813
 #, php-format
 msgid "Untitled - %s"
 msgstr "Untitled - %s"
 
-#: wechat-article-importer.php:2161 wechat-article-importer.php:2239
+#: wechat-article-importer.php:3255 wechat-article-importer.php:3321
 msgid "Image URL cannot be empty."
 msgstr "Image URL cannot be empty."
 
-#: wechat-article-importer.php:2164 wechat-article-importer.php:2242
+#: wechat-article-importer.php:3258 wechat-article-importer.php:3324
 msgid "The image URL is not from an allowed WeChat image domain."
 msgstr "The image URL is not from an allowed WeChat image domain."
 
 #. translators: %s: HTTP or cURL error message.
-#: wechat-article-importer.php:2210
+#: wechat-article-importer.php:3272
 #, php-format
 msgid "cURL image download failed. %s"
 msgstr "cURL image download failed. %s"
 
-#: wechat-article-importer.php:2213 wechat-article-importer.php:2245
+#: wechat-article-importer.php:3277 wechat-article-importer.php:3327
 msgid "The image file exceeds the allowed size."
 msgstr "The image file exceeds the allowed size."
 
-#: wechat-article-importer.php:2252
+#: wechat-article-importer.php:3334
 msgid "The image format is unsupported or cannot be verified."
 msgstr "The image format is unsupported or cannot be verified."
 
-#: wechat-article-importer.php:2273
+#: wechat-article-importer.php:3356
 msgid "Could not write image data to the file."
 msgstr "Could not write image data to the file."
 
-#: wechat-article-importer.php:2279
+#: wechat-article-importer.php:3362
 msgid "The image extension does not match the detected file type."
 msgstr "The image extension does not match the detected file type."
 
