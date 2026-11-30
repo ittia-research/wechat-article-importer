@@ -29,7 +29,8 @@ The plugin writes these custom WordPress post-meta keys:
 | Object | Meta key | Value | Purpose |
 | --- | --- | --- | --- |
 | Imported post | `_wai_import_source_url` | Sanitized source WeChat article URL, when available | Preserves where the imported draft came from. |
-| Imported post | `_wai_import_content_hash` | MD5 hash of the cleaned HTML stored in `post_content` | Marks the post as a WeChat import and lets the Classic Editor integration apply only to imported posts. |
+| Imported post | `_wai_import_content_hash` | MD5 hash of the cleaned HTML stored in `post_content` | Marks the post as a WeChat import, so the Classic Editor integration and the site layout apply only to imported posts and their translations. |
+| Post | `_wai_article_key` | `biz:mid:idx`, the account, message and position that name a WeChat article; one row per article | Names the WeChat articles a post reproduces, so links to them can point at the post. An import records its own article's key; a link can teach a key to an existing post (see [Links to other articles](#links-to-other-articles)). |
 | Attachment | `_wai_attachment_content_md5` | Lowercase MD5 hash of the attachment file bytes | Enables site-wide media dedupe across imports and regenerated attachments. |
 | Attachment | `_wai_imported_attachment` | `1` | Marks media files newly uploaded by this importer so they can be distinguished from manual uploads. |
 | Attachment | `_wai_source_image_url` | Sanitized source WeChat image URL | Preserves the remote WeChat image URL for media files newly uploaded by this importer. |
@@ -43,13 +44,13 @@ custom plugin-specific attachment hash remains `_wai_attachment_content_md5`.
 
 ## Import cleanup strategy
 
-The importer stores a WordPress-stable version of the WeChat article HTML rather than the raw source. It keeps layout-critical inline styles, localizes image/background URLs, ties each localized image to its attachment with the `wp-image-{ID}` class and the file's width and height (`wai_get_attachment_image_attributes()`) so WordPress lazy-loads it and lists its smaller sizes in srcset, converts invalid block-wrapping image links to editor-stable image links, rewrites intentional blank spacers, including blank-line sections that TinyMCE would save empty, into retained inline markers that keep the spacer's number of lines, replaces WeChat placeholder SVGs with hidden standard spans, and removes WeChat-only/editor-only attributes and custom tags.
+The importer stores a WordPress-stable version of the WeChat article HTML rather than the raw source. It keeps layout-critical inline styles, localizes image/background URLs, ties each localized image to its attachment with the `wp-image-{ID}` class and the file's width and height (`wai_get_attachment_image_attributes()`) so WordPress lazy-loads it and lists its smaller sizes in srcset, converts invalid block-wrapping image links to editor-stable image links, rewrites intentional blank spacers, including blank-line sections that TinyMCE would save empty, into retained markers that keep the spacer's number of lines, replaces WeChat placeholder SVGs with hidden standard spans, and removes WeChat-only/editor-only attributes and custom tags.
 
 Typography that the site theme owns is removed by `wai_remove_site_typography()`, so imported articles follow the theme's font, body size and line spacing for each language instead of WeChat's phone layout:
 
 - `font-family` is always removed.
-- `font-size` is removed when it is a body text size (14-18px, or the same in pt) and no ancestor keeps a size. Caption, credit and display sizes stay.
-- `line-height` is removed when it is text spacing (1.5-2.5, unitless or em), the element sets no `height` or `min-height`, and neither the element nor an ancestor keeps a size or a line-height. Image wrappers with `line-height: 0`, tight badges, centred labels and tall bands keep theirs.
+- `font-size` is removed when it is a body text size (14-18px, or the same in pt), no ancestor keeps a size, and the nearest ancestor that keeps a `line-height`, if any, keeps text spacing. Inside a box whose line-height is not text spacing, such as an image wrapper with `line-height: 0`, the theme's spacing cannot reach the text, which keeps WeChat's spacing and so keeps the size that spacing was set for; under the theme's size it would space lines further apart than either WeChat or the theme does. Caption, credit and display sizes stay.
+- `line-height` is removed when it is text spacing (1.5-2.5, unitless or em), the element sets no `height` or `min-height`, and neither the element nor an ancestor keeps a size or a line-height. Image wrappers with `line-height: 0`, tight badges, centred labels and tall bands keep theirs, and so does the text box inside such a wrapper, with its size.
 - A style with a `font` shorthand keeps all of its typography, because the shorthand sets the family, size and line-height itself; its children count as keeping a size and line-height. A size or line-height declared twice in one style stays.
 
 Letter spacing and justified alignment stay, because they suit Chinese text; a theme can override them for other languages with `!important` rules. The function works on one style attribute plus what its ancestors keep, so a one-time backfill of existing posts can reuse it with an HTML walker that tracks ancestors.
@@ -79,6 +80,32 @@ Image downloads are repeated, up to three attempts, when an attempt fails before
 Media dedupe now uses source-agnostic attachment content hashes stored in `_wai_attachment_content_md5`. WeChat imports download and verify image bytes, compute the MD5, then reuse any existing attachment with the same canonical hash before creating a new media file. New or regenerated attachments also receive the same canonical MD5 metadata; legacy source-hash keys such as `_iafw_source_md5` and `_wai_source_md5` are no longer read or written. Because the MD5 metadata can exist on manual uploads too, newly uploaded importer media are additionally marked with `_wai_imported_attachment` and `_wai_source_image_url`. Existing attachments reused by dedupe are not marked as importer-created media.
 
 Existing attachments are not scanned automatically. To populate old media, run a one-time WP-CLI backfill that calls `wai_update_attachment_content_md5_meta( $attachment_id )` for each attachment, or use `wp media regenerate --yes` when thumbnail regeneration is acceptable.
+
+Each marker is a span holding a non-breaking space, so editors keep it. A zero-size inline-block makes a line box as tall as its parent's line height, so a marker that stands for a line is an inline-block, and one that must make no line floats:
+
+- A blank paragraph keeps one line, and a blank block keeps the lines its `<br>` breaks make; an empty styled box such as a rule or a coloured band makes none, since WeChat shows only the box (`WAI_NO_LINE_MARKER_STYLE`).
+- A placeholder SVG becomes a floated marker when the SVG floats, as WeChat's empty decoration SVGs do, and an inline-block marker otherwise.
+
+## Site layout
+
+WordPress formats stored content for the site in ways WeChat does not: `wpautop()` puts line breaks between block tags, and the theme gives paragraphs margins. For an imported post and its translations, `wai_render_imported_article_content()` runs on `the_content` after `wpautop()` and `wai_apply_wechat_layout()` undoes both:
+
+- White space between `section` tags goes. Carousel slides and side-by-side columns are inline-block sections whose widths add up to their row, so a space between them wraps the last one to a new line.
+- Every paragraph gets `margin:0` before its own style, as WeChat's base CSS gives it, so blank-line paragraphs make the spacing the article was written with.
+
+The stored HTML is not changed, so editing and translating see the same content as before.
+
+## Links to other articles
+
+An article's links to other WeChat articles point at this site's copies of those articles, so readers stay on the site. `wai_link_site_articles()` runs when the post is created:
+
+- A long-form link, `/s?__biz=…&mid=…&idx=…`, names its article's key. A short link, `/s/<token>`, does not: its key is the one recorded on the imported post whose source it is, or else the one the article's page states in its first few kilobytes (`WAI_ARTICLE_HEAD_BYTES`), which the importer fetches. WeChat refuses some page requests; the import screen lists the short links it could not check, and they keep pointing at WeChat.
+- The site's copy of an article is the one published post that holds its key in `_wai_article_key`. Two published posts holding one key are two copies, and neither is chosen; a link to a draft, to the article itself or to an album stays.
+- Posts made before keys were recorded have none. A link teaches its article's key to the published post whose title is exactly the link's title (a title quoted in 《》, or else the link's whole text), when it is the only post with that title, no other link to the article names another post, and no post holds the key yet.
+
+On the site, `wai_localize_site_links()` points links to site posts at their published translations in the post's language, since a translation keeps its original's links. A link with a query stays, and a fragment is kept.
+
+Links in posts made before an article was imported still point at WeChat; a backfill can run the same functions over existing posts.
 
 Imported posts get a scoped Classic Editor body class as an integration hook, but the plugin does not force theme-specific editor dimensions. Visual consistency should come from stable imported HTML that can survive WordPress editor preprocessing.
 
@@ -160,7 +187,7 @@ binaries:
 xgettext --from-code=UTF-8 --language=PHP \
   --keyword=__ --keyword=_e --keyword=esc_html_e --keyword=esc_attr_e \
   --add-comments=translators: \
-  --package-name='WeChat Article Importer' --package-version='0.3.3' \
+  --package-name='WeChat Article Importer' --package-version='0.4.0' \
   --msgid-bugs-address='https://github.com/ittia-research' \
   --copyright-holder='ITTIA' \
   --output=languages/wechat-article-importer.pot \

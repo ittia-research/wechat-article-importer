@@ -86,10 +86,48 @@ function update_post_meta( $post_id, $key, $value ) {
 	$GLOBALS['wai_test_updated_post_meta'][] = func_get_args();
 	return true;
 }
+function add_post_meta( $post_id, $key, $value ) {
+	$GLOBALS['wai_test_added_post_meta'][] = func_get_args();
+	if ( WAI_ARTICLE_KEY_META === $key ) {
+		$GLOBALS['wai_test_site_posts'][ $post_id ]['keys'][] = $value;
+	}
+	return true;
+}
+// Answers the article-key, source-URL and title lookups from $GLOBALS['wai_test_site_posts'].
 function get_posts( $args ) {
 	$GLOBALS['wai_test_get_posts_args'][] = $args;
+	$meta_key = $args['meta_key'] ?? '';
+	if ( isset( $args['title'] ) || WAI_ARTICLE_KEY_META === $meta_key || WAI_SOURCE_URL_META === $meta_key ) {
+		$ids = array();
+		foreach ( $GLOBALS['wai_test_site_posts'] ?? array() as $id => $post ) {
+			if ( ( 'publish' === $args['post_status'] && 'publish' !== $post['status'] )
+				|| ( isset( $args['title'] ) && $post['title'] !== $args['title'] )
+				|| ( WAI_ARTICLE_KEY_META === $meta_key && ! in_array( $args['meta_value'], $post['keys'] ?? array(), true ) )
+				|| ( WAI_SOURCE_URL_META === $meta_key && $args['meta_value'] !== ( $post['source'] ?? '' ) ) ) {
+				continue;
+			}
+			$ids[] = $id;
+		}
+		return $ids;
+	}
 	return $GLOBALS['wai_test_get_posts_results'] ?? array();
 }
+function get_post() { return $GLOBALS['wai_test_current_post'] ?? null; }
+function home_url() { return 'https://example.test'; }
+// Translation groups: a list of language => post ID.
+function pll_get_post_translations( $post_id ) {
+	foreach ( $GLOBALS['wai_test_translations'] ?? array() as $group ) {
+		if ( in_array( $post_id, $group, true ) ) {
+			return $group;
+		}
+	}
+	return array();
+}
+function pll_get_post( $post_id, $language ) { return pll_get_post_translations( $post_id )[ $language ] ?? false; }
+function pll_get_post_language( $post_id ) { return array_search( $post_id, pll_get_post_translations( $post_id ), true ); }
+function get_permalink( $post_id ) { return 'https://example.test/' . ( pll_get_post_language( $post_id ) ?: 'zh' ) . '/post-' . $post_id . '/'; }
+function url_to_postid( $url ) { return preg_match( '#^https://example\.test/[a-z]+/post-(\d+)/$#', strtok( $url, '#' ), $match ) ? (int) $match[1] : 0; }
+function get_post_status( $post_id ) { return $GLOBALS['wai_test_post_statuses'][ $post_id ] ?? 'publish'; }
 function get_attached_file( $attachment_id ) {
 	return $GLOBALS['wai_test_attached_files'][ $attachment_id ] ?? '';
 }
@@ -610,7 +648,7 @@ assert_true( 'font-size:10pt' === wai_remove_site_typography( 'font-size:10pt', 
 assert_true( 'font-size:24px' === wai_remove_site_typography( 'font-size:24px', $no_inherited )['style'], 'display size stays' );
 assert_true( wai_remove_site_typography( 'font-size:13px', $no_inherited )['inherited']['font-size'], 'a kept size is passed on to children' );
 
-$inside_caption = array( 'font-size' => true, 'line-height' => false );
+$inside_caption = array( 'font-size' => true, 'line-height' => false, 'fixed-line-height' => false );
 assert_true( 'font-size:15px' === wai_remove_site_typography( 'font-size:15px', $inside_caption )['style'], 'body size stays inside an ancestor that keeps a different size' );
 
 assert_true( 'color:red' === wai_remove_site_typography( 'line-height:2.2;color:red', $no_inherited )['style'], 'text line spacing is removed' );
@@ -676,7 +714,29 @@ $typography_clean = wai_prepare_import_content(
 	. '</section>'
 );
 assert_contains( '<section style="letter-spacing:0.6px;text-align:justify"><p style="margin:0px">body text</p>', $typography_clean, 'imports drop WeChat font, body size and line spacing, and unwrap spans left without styles' );
-assert_contains( '<section style="line-height:0"><span style="line-height:1.75">over image</span></section>', $typography_clean, 'imports keep line spacing under an image wrapper' );
+assert_contains( '<section style="line-height:0"><span style="line-height:1.75;font-size:15px">over image</span></section>', $typography_clean, 'imports keep line spacing under an image wrapper, and the size it spaces' );
+
+// Inside a box whose kept line-height is not text spacing, such as an image wrapper's
+// line-height:0, the theme's spacing cannot reach the text, so a body size stays with
+// WeChat's spacing; under the article size that spacing would set lines wider than
+// either design. Where the nearest kept line-height is text spacing, the size goes.
+assert_true( $image_wrapper['inherited']['fixed-line-height'] && ! $no_inherited['fixed-line-height'], 'a kept line-height that is not text spacing makes a box for the children' );
+assert_true( 'font-size:15px;line-height:2.2' === wai_remove_site_typography( 'font-size:15px;line-height:2.2', $image_wrapper['inherited'] )['style'], 'a body size stays with its line spacing inside a box' );
+assert_true( 'font-size:16px' === wai_remove_site_typography( 'font-size:16px', $image_wrapper['inherited'] )['style'], 'a body size stays inside a box' );
+$text_box = wai_remove_site_typography( 'line-height:2.2', $image_wrapper['inherited'] );
+assert_true( ! $text_box['inherited']['fixed-line-height'], 'text spacing kept inside a box makes text again' );
+assert_true( '' === wai_remove_site_typography( 'font-size:15px', $text_box['inherited'] )['style'], 'the nearest kept line-height decides: a body size under kept text spacing goes' );
+$wechat_paragraph = wai_remove_site_typography( 'min-height:1em;font-size:16px;line-height:1.75em', $no_inherited );
+assert_true( 'min-height:1em;line-height:1.75em' === $wechat_paragraph['style'] && ! $wechat_paragraph['inherited']['fixed-line-height'], 'a paragraph that keeps its text spacing for a minimum height loses its body size' );
+assert_true( '' === wai_remove_site_typography( 'font-size:16px', $wechat_paragraph['inherited'] )['style'], 'a body size under a paragraph that keeps text spacing goes' );
+assert_true( 'line-height:2em;height:2em' === wai_remove_site_typography( 'font-size:16px;line-height:2em;height:2em', $no_inherited )['style'], 'a body size goes from a box that centres text in a fixed height' );
+assert_true( '' === wai_remove_site_typography( 'font-size:16px;line-height:2', $no_inherited )['style'], 'a body size and text line spacing go together' );
+// The intro box of a WeChat template: its text box restores line spacing under a line-height:0 wrapper.
+assert_contains(
+	'<section style="padding:0px 15px;font-size:15px;line-height:2.2">',
+	wai_prepare_import_content( '<section style="font-size: 16px; line-height: 1.8;"><section style="text-align: center; line-height: 0;"><section style="padding: 0px 15px; font-size: 15px; line-height: 2.2;"><p style="margin: 0px;">intro</p></section></section></section>' ),
+	'an import keeps a text box\'s size with the line spacing it restores under a line-height:0 wrapper'
+);
 assert_contains( '<p style="font-size:13px;line-height:1.6;color:rgb(128, 128, 128)">caption</p>', $typography_clean, 'imports keep caption typography' );
 
 // Wrapper side inset: a top-level wrapper that paints nothing loses its horizontal padding.
@@ -888,6 +948,138 @@ assert_true( ! empty( $article['content_html'] ), 'parser extracts content HTML'
 
 $untitled_article = wai_parse_wechat_article_html( '<html><body><div id="js_content"><p>body</p></div></body></html>' );
 assert_true( 'Untitled - 2026-04-26 00:00:00' === $untitled_article['title'], 'parser fallback title uses a localized date placeholder' );
+
+// The page states its article's key near its start (reportOpt) and again later (var …).
+$page_head = "reportOpt: {\n uin: '',\n biz: \"MzI0NDk2NTM2MQ==\" || \"\",\n mid: \"2247548711\" || \"\" || \"\",\n idx: \"1\" || \"\" || \"\",\n mid: 'mmbizwap:csp_report'";
+assert_true( 'MzI0NDk2NTM2MQ==:2247548711:1' === wai_get_wechat_article_key_from_html( $page_head ), 'the article key is read from the start of a WeChat page' );
+assert_true( 'MzI0NDk2NTM2MQ==:2247548711:1' === wai_get_wechat_article_key_from_html( 'var biz = "MzI0NDk2NTM2MQ==" || "";var sn = "a";var mid = "2247548711" || "";var idx = "1" || "";' ), 'the article key is read from the page variables' );
+assert_true( '' === wai_get_wechat_article_key_from_html( '<title>未知错误</title>' ), 'a page that is not an article has no key' );
+assert_true( 'MzI0NDk2NTM2MQ==:2247548711:1' === wai_parse_wechat_article_html( '<html><body><h1 id="activity-name">T</h1><div id="js_content"><p>x</p></div><script>' . $page_head . '</script></body></html>' )['article_key'], 'the parser returns the article key' );
+assert_true( 'MzI0NDk2NTM2MQ==:2247534129:1' === wai_get_wechat_article_key_from_url( 'https://mp.weixin.qq.com/s?__biz=MzI0NDk2NTM2MQ==&mid=2247534129&idx=1&sn=4b7a&scene=21#wechat_redirect' ), 'a long-form link names its article key' );
+assert_true( 'Mz+a/b==:1:2' === wai_get_wechat_article_key_from_url( 'https://mp.weixin.qq.com/s?__biz=Mz+a/b==&mid=1&idx=2' ), 'a plus sign in the account stays a plus sign' );
+assert_true( 'MzI0NDk2NTM2MQ==:2247534129:1' === wai_get_wechat_article_key_from_url( 'https://mp.weixin.qq.com/s?__biz=MzI0NDk2NTM2MQ%3D%3D&mid=2247534129&idx=1' ), 'an encoded account is decoded' );
+foreach ( array( 'https://mp.weixin.qq.com/s?__biz=MzI0NDk2NTM2MQ==&mid=2247534129', 'https://mp.weixin.qq.com/s/Ag0fgsuf9pgotMcXdVAhFQ', 'https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzI0NDk2NTM2MQ==&action=getalbum', 'https://example.test/s?__biz=MzI0NDk2NTM2MQ==&mid=1&idx=1', 'https://mp.weixin.qq.com/s?__biz=MzI0NDk2NTM2MQ==&mid=x1&idx=1' ) as $keyless_url ) {
+	assert_true( '' === wai_get_wechat_article_key_from_url( $keyless_url ), 'a link without a full article key has none: ' . $keyless_url );
+}
+assert_true( wai_is_short_wechat_article_url( 'https://mp.weixin.qq.com/s/Ag0fgsuf9pgotMcXdVAhFQ' ), 'a short article link is recognized' );
+assert_true( ! wai_is_short_wechat_article_url( 'https://mp.weixin.qq.com/s/Ag0f/extra' ) && ! wai_is_short_wechat_article_url( 'https://example.test/s/Ag0fgsuf9pgotMcXdVAhFQ' ), 'other paths and hosts are not short article links' );
+assert_true( '谁逼走了菜市场？' === wai_get_link_title( '<span>往期推荐：</span>《谁逼走了菜市场？》' ), 'a link names the title it quotes' );
+assert_true( '马兰在深圳， 没有饭搭子' === wai_get_link_title( "\n<strong>马兰在深圳，\u{a0}\n没有饭搭子</strong> " ), 'a link without a quoted title names its text, with its spacing collapsed' );
+
+// Links to WeChat articles point at this site's copies.
+$GLOBALS['wai_test_site_posts']      = array(
+	501 => array( 'status' => 'publish', 'title' => '谁逼走了菜市场？' ),
+	502 => array( 'status' => 'publish', 'title' => '西瓜保甜，种西瓜保苦', 'keys' => array( 'MzA3MzYzNjMyMA==:2650270805:1' ) ),
+	503 => array( 'status' => 'draft', 'title' => '还在草稿里', 'keys' => array( 'MzI0NDk2NTM2MQ==:2247500003:1' ) ),
+	504 => array( 'status' => 'publish', 'title' => '同名文章' ),
+	505 => array( 'status' => 'publish', 'title' => '同名文章' ),
+	506 => array( 'status' => 'publish', 'title' => '侨批里的卤鹅，十万元一只', 'keys' => array( 'MzI0NDk2NTM2MQ==:2247544412:1' ), 'source' => 'https://mp.weixin.qq.com/s/shortToken1' ),
+	507 => array( 'status' => 'publish', 'title' => '一篇', 'keys' => array( 'MzI0NDk2NTM2MQ==:2247500007:1' ) ),
+	508 => array( 'status' => 'publish', 'title' => '另一篇', 'keys' => array( 'MzI0NDk2NTM2MQ==:2247500007:1' ) ),
+);
+$GLOBALS['wai_test_post_meta'][506]  = array( WAI_ARTICLE_KEY_META => 'MzI0NDk2NTM2MQ==:2247544412:1' );
+$GLOBALS['wai_test_added_post_meta'] = array();
+$long = 'https://mp.weixin.qq.com/s?__biz=MzI0NDk2NTM2MQ==&amp;mid=';
+$linked_html = '<p><a href="' . $long . '2247534129&amp;idx=1&amp;sn=4b7a&amp;scene=21#wechat_redirect" target="_blank" rel="noopener noreferrer">《谁逼走了菜市场？》</a></p>'
+	. '<p><a href="' . $long . '2247534129&amp;idx=1&amp;sn=4b7a" target="_blank"><img src="https://example.test/wp-content/uploads/card.jpg"></a></p>'
+	. '<p><a href="https://mp.weixin.qq.com/s?__biz=MzA3MzYzNjMyMA==&amp;mid=2650270805&amp;idx=1&amp;sn=y">西瓜</a></p>'
+	. '<p><a href="' . $long . '2247500003&amp;idx=1">draft</a></p>'
+	. '<p><a href="' . $long . '2247500004&amp;idx=1">《同名文章》</a></p>'
+	. '<p><a href="' . $long . '2247500007&amp;idx=1">two copies</a></p>'
+	. '<p><a href="https://mp.weixin.qq.com/s/shortToken1">short</a></p>'
+	. '<p><a href="https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzI0NDk2NTM2MQ==&amp;action=getalbum">album</a></p>'
+	. '<p><a href="' . $long . '2247599999&amp;idx=1">itself</a></p>'
+	. '<p><a href="https://example.test/elsewhere">elsewhere</a></p>';
+$link_result = wai_link_site_articles( $linked_html, 'MzI0NDk2NTM2MQ==:2247599999:1', '/tmp/no-cookie.txt' );
+assert_true( 4 === $link_result['linked'] && array() === $link_result['unchecked'], 'an import points four links at site copies and has no short link left to check' );
+assert_contains( '<a href="https://example.test/zh/post-501/" target="_blank" rel="noopener noreferrer">《谁逼走了菜市场？》</a>', $link_result['html'], 'a link whose text quotes a post\'s exact title points at that post, keeping its other attributes' );
+assert_contains( '<a href="https://example.test/zh/post-501/" target="_blank"><img', $link_result['html'], 'an image link to the same article points at the post too' );
+assert_true( array( array( 501, WAI_ARTICLE_KEY_META, 'MzI0NDk2NTM2MQ==:2247534129:1' ) ) === $GLOBALS['wai_test_added_post_meta'], 'the post learns the article key, and no other key is learned' );
+assert_contains( '<a href="https://example.test/zh/post-502/">西瓜</a>', $link_result['html'], 'a link to an article whose key a post holds points at that post, from another account too' );
+assert_contains( '<a href="https://example.test/zh/post-506/">short</a>', $link_result['html'], 'a short link that is an imported post\'s source points at that post' );
+foreach ( array( '2247500003&amp;idx=1">draft', '2247500004&amp;idx=1">《同名文章》', '2247500007&amp;idx=1">two copies', 'getalbum">album', '2247599999&amp;idx=1">itself', '"https://example.test/elsewhere"' ) as $unchanged_link ) {
+	assert_contains( $unchanged_link, $link_result['html'], 'a link stays: ' . $unchanged_link );
+}
+$short_links = array(
+	array( 'url' => 'https://mp.weixin.qq.com/s/shortToken2', 'key' => '', 'title' => '' ),
+	array( 'url' => 'https://mp.weixin.qq.com/s/refused', 'key' => '', 'title' => '' ),
+	array( 'url' => 'https://mp.weixin.qq.com/s/refused', 'key' => '', 'title' => '' ),
+);
+$fetched = array();
+$unchecked_links = wai_identify_short_wechat_links(
+	$short_links,
+	'/tmp/no-cookie.txt',
+	function ( $url, $cookie_jar_path, $max_bytes ) use ( $page_head, &$fetched ) {
+		$fetched[] = array( $url, $max_bytes );
+		return false !== strpos( $url, 'refused' ) ? '<title>未知错误</title>' : $page_head;
+	}
+);
+assert_true( 'MzI0NDk2NTM2MQ==:2247548711:1' === $short_links[0]['key'], 'a short link gets the key its page states' );
+assert_true( array( 'https://mp.weixin.qq.com/s/refused' ) === $unchecked_links && '' === $short_links[2]['key'], 'a short link whose page is refused is reported once' );
+assert_true( array( array( 'https://mp.weixin.qq.com/s/shortToken2', WAI_ARTICLE_HEAD_BYTES ), array( 'https://mp.weixin.qq.com/s/refused', WAI_ARTICLE_HEAD_BYTES ) ) === $fetched, 'each short page is fetched once, and only its start' );
+unset( $GLOBALS['wai_test_site_posts'] );
+$GLOBALS['wai_test_post_meta'] = array();
+
+// On the site, an imported article is laid out as WeChat lays it out.
+$wpautop_output = "<section style=\"overflow-x:auto\">\n<section style=\"width:200%\">\n<section style=\"display:inline-block;width:50%\">\n<p>one</p>\n</section>\n<section style=\"display:inline-block;width:50%\"><p style=\"text-align:center\">two</p></section>\n</section>\n</section>\n<p>text <a href=\"#\">link</a></p>\n<pre>code</pre>\n<p class=\"x\" style='color:red'>y</p>\n<p\tclass=\"z\">z</p>";
+$laid_out       = wai_apply_wechat_layout( $wpautop_output );
+assert_contains( '<section style="overflow-x:auto"><section style="width:200%"><section style="display:inline-block;width:50%">', $laid_out, 'white space between section tags goes' );
+assert_contains( '</section><section style="display:inline-block;width:50%">', $laid_out, 'slides side by side keep no space between them' );
+assert_contains( '</section></section></section>', $laid_out, 'white space between closing section tags goes' );
+assert_contains( "<section style=\"display:inline-block;width:50%\">\n<p style=\"margin:0\">one</p>", $laid_out, 'white space before other tags stays, and a plain paragraph gets no margin' );
+assert_contains( '<p style="margin:0;text-align:center">two</p>', $laid_out, 'a styled paragraph gets no margin before its own style' );
+assert_contains( "<p class=\"x\" style='margin:0;color:red'>y</p>", $laid_out, 'a single-quoted style gets no margin too' );
+assert_contains( "<p\tclass=\"z\" style=\"margin:0\">z</p>", $laid_out, 'a paragraph with other attributes gets a style' );
+assert_contains( '<pre>code</pre>', $laid_out, 'other tags starting with p stay' );
+
+$GLOBALS['wai_test_post_meta']   = array( 601 => array( WAI_CONTENT_HASH_META => 'hash' ) );
+$GLOBALS['wai_test_translations'] = array( array( 'zh' => 601, 'en' => 602 ) );
+foreach ( array( 601 => true, 602 => true, 603 => false ) as $rendered_post_id => $is_imported ) {
+	$GLOBALS['wai_test_current_post'] = (object) array( 'ID' => $rendered_post_id );
+	assert_true( $is_imported === ( wai_render_imported_article_content( $wpautop_output ) !== $wpautop_output ), 'the layout applies ' . ( $is_imported ? '' : 'only ' ) . 'to an imported article or its translation: post ' . $rendered_post_id );
+}
+unset( $GLOBALS['wai_test_current_post'] );
+assert_true( '<p>x</p>' === wai_render_imported_article_content( '<p>x</p>' ), 'content outside a post is left as it is' );
+
+// A translation's links to site posts point at those posts' translations in its language.
+$GLOBALS['wai_test_translations'][] = array( 'zh' => 611, 'en' => 612 );
+$GLOBALS['wai_test_translations'][] = array( 'zh' => 613, 'en' => 614 );
+$GLOBALS['wai_test_translations'][] = array( 'zh' => 615 );
+$GLOBALS['wai_test_post_statuses']  = array( 614 => 'draft' );
+$translated_links = '<p><a href="https://example.test/zh/post-611/" target="_blank">a</a> <a href="https://example.test/zh/post-611/#part">b</a> <a href=\'https://example.test/zh/post-613/\'>c</a> <a href="https://example.test/zh/post-615/">d</a> <a href="https://example.test/zh/post-611/?replytocom=1">e</a> <a href="https://elsewhere.test/zh/post-611/">f</a> <a href="https://example.test/en/post-612/">g</a> <a href="https://example.test/zh/about/">h</a></p>';
+$localized_links  = wai_localize_site_links( $translated_links, 'en' );
+assert_contains( '<a href="https://example.test/en/post-612/" target="_blank">a</a>', $localized_links, 'a link to a post points at its translation' );
+assert_contains( '<a href="https://example.test/en/post-612/#part">b</a>', $localized_links, 'a link to part of a post keeps the part' );
+foreach ( array( "'https://example.test/zh/post-613/'>c", 'post-615/">d', '?replytocom=1">e', 'https://elsewhere.test/zh/post-611/">f', 'https://example.test/en/post-612/">g', 'about/">h' ) as $kept_link ) {
+	assert_contains( $kept_link, $localized_links, 'a link without a published translation to point at stays: ' . $kept_link );
+}
+assert_true( '<a href="https://example.test/zh/post-611/">a</a><a href="https://example.test/zh/post-611/">g</a>' === wai_localize_site_links( '<a href="https://example.test/zh/post-611/">a</a><a href="https://example.test/en/post-612/">g</a>', 'zh' ), 'a link in the language already stays, and one in another points at its translation' );
+$GLOBALS['wai_test_post_meta'][611] = array( WAI_CONTENT_HASH_META => 'hash' );
+$GLOBALS['wai_test_current_post']   = (object) array( 'ID' => 612 );
+assert_contains( 'href="https://example.test/en/post-612/"', wai_render_imported_article_content( $translated_links ), 'an imported article\'s translation shows its links localized' );
+unset( $GLOBALS['wai_test_current_post'], $GLOBALS['wai_test_translations'], $GLOBALS['wai_test_post_statuses'] );
+$registered_content_filters = array_filter( $GLOBALS['wai_test_filters'], function ( $filter ) { return 'the_content' === $filter[0]; } );
+assert_true( array( array( 'the_content', 'wai_render_imported_article_content', 11 ) ) === array_values( $registered_content_filters ), 'the layout runs after wpautop()' );
+
+// Empty boxes and floated placeholders make no line, as in WeChat, where only the box itself shows.
+$no_line = '<span style="' . WAI_NO_LINE_MARKER_STYLE . '">' . "\u{a0}</span>";
+$section_line_marker   = '<span style="' . WAI_BLOCK_LINE_MARKER_STYLE . '">' . "\u{a0}</span>";
+$paragraph_line_marker = '<span style="' . WAI_PARAGRAPH_LINE_MARKER_STYLE . '">' . "\u{a0}</span>";
+$floated_svg = '<svg viewbox="0 0 1 1" style="float:left;line-height:0;width:0;vertical-align:top;"></svg>';
+$empty_boxes = array(
+	'<section style="border-top:1px solid red;margin:8px 0"></section>' => '<section style="border-top:1px solid red;margin:8px 0">' . $no_line . '</section>',
+	'<section style="background-color:red;height:4px">' . $floated_svg . '</section>' => '<section style="background-color:red;height:4px">' . $no_line . '</section>',
+	'<section style="margin:0 0 10px"><svg viewbox="0 0 1 1" style="float: right !important; width: 0;"></svg></section>' => '<section style="margin:0 0 10px">' . $no_line . '</section>',
+	// A placeholder's marker goes through style cleaning, which drops the closing semicolon.
+	'<section>' . $floated_svg . '</section>' => '<section><span style="' . rtrim( WAI_NO_LINE_MARKER_STYLE, ';' ) . "\">\u{a0}</span></section>",
+	'<section>' . $floated_svg . 'text</section>' => '<section><span style="' . rtrim( WAI_NO_LINE_MARKER_STYLE, ';' ) . "\">\u{a0}</span>text</section>",
+	'<section style="height:10px"><svg viewbox="0 0 1 1" style="width:0"></svg></section>' => '<section style="height:10px">' . $section_line_marker . '</section>',
+	'<section style="margin:5px 0"><br>' . $floated_svg . '</section>' => '<section style="margin:5px 0">' . $section_line_marker . '</section>',
+	'<p>' . $floated_svg . '</p>' => '<p>' . $paragraph_line_marker . '</p>',
+);
+foreach ( $empty_boxes as $box => $expected ) {
+	assert_contains( '<p>a</p>' . $expected . '<p>b</p>', wai_prepare_import_content( '<p>a</p>' . $box . '<p>b</p>' ), 'an empty box shows only what WeChat shows: ' . $box );
+}
 
 $nested_html = '<html><body><h1 id="activity-name">Nested</h1><div class="rich_media_content" id="js_content"><div><p>inner</p></div><p>after nested div</p></div></body></html>';
 $nested_article = wai_parse_wechat_article_html( $nested_html );

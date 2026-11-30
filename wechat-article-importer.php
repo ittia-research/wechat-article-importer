@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       WeChat Article Importer
  * Description:       Import WeChat Official Account articles into WordPress drafts, including content, featured images, and inline images.
- * Version:           0.3.3
+ * Version:           0.4.0
  * Author:            ITTIA
  * Author URI:        https://github.com/ittia-research
  * License:           GPLv2
@@ -17,9 +17,11 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-const WAI_VERSION = '0.3.3';
+const WAI_VERSION = '0.4.0';
 const WAI_SOURCE_URL_META = '_wai_import_source_url';
 const WAI_CONTENT_HASH_META = '_wai_import_content_hash';
+// Identity of the WeChat article a post reproduces, "biz:mid:idx"; a post may hold several.
+const WAI_ARTICLE_KEY_META = '_wai_article_key';
 const WAI_ATTACHMENT_CONTENT_MD5_META = '_wai_attachment_content_md5';
 const WAI_IMPORTED_ATTACHMENT_META = '_wai_imported_attachment';
 const WAI_SOURCE_IMAGE_URL_META = '_wai_source_image_url';
@@ -31,11 +33,20 @@ const WAI_IMPORT_CAPABILITY = 'wai_import_wechat_articles';
 const WAI_CAPABILITY_VERSION = '1';
 const WAI_CAPABILITY_VERSION_OPTION = 'wai_capability_version';
 const WAI_NO_INHERITED_TYPOGRAPHY = array(
-	'font-size'   => false,
-	'line-height' => false,
+	'font-size'         => false,
+	'line-height'       => false,
+	'fixed-line-height' => false,
 );
 // The widest horizontal padding, in pixels, that counts as an edge inset on a top-level wrapper.
 const WAI_MAX_WRAPPER_SIDE_INSET = 16;
+// Blank-block markers. Each is a span holding a non-breaking space, so editors keep it.
+// A marker in a paragraph line sits on the baseline; one in another block sits at the top.
+const WAI_PARAGRAPH_LINE_MARKER_STYLE = 'display:inline-block;width:0;height:0;line-height:0;vertical-align:baseline;overflow:hidden;';
+const WAI_BLOCK_LINE_MARKER_STYLE     = 'display:inline-block;width:0;height:0;overflow:hidden;line-height:0;vertical-align:top;';
+// A floated marker makes no line: it keeps an empty box, or stands in for a floated placeholder.
+const WAI_NO_LINE_MARKER_STYLE = 'float:left;width:0;height:0;overflow:hidden;line-height:0;';
+// Enough of a WeChat article page to hold its identity, which it states in its first few kilobytes.
+const WAI_ARTICLE_HEAD_BYTES = 65536;
 
 
 register_activation_hook( __FILE__, 'wai_activate' );
@@ -113,6 +124,11 @@ function wai_enqueue_admin_scripts( $hook ) {
 				/* translators: %s: Number of skipped images. */
 				'imported_with_skipped_images_template' => __( 'The article was imported as a draft, but %s images could not be downloaded.', 'wechat-article-importer' ),
 				'skipped_image_urls_heading'    => __( 'Skipped image URLs', 'wechat-article-importer' ),
+				/* translators: %s: Number of links. */
+				'site_links_template'           => __( '%s links to WeChat articles now point to their copies on this site.', 'wechat-article-importer' ),
+				/* translators: %s: Number of links. */
+				'unchecked_links_template'      => __( '%s short WeChat links could not be checked and still point to WeChat.', 'wechat-article-importer' ),
+				'unchecked_links_heading'       => __( 'Unchecked links', 'wechat-article-importer' ),
 				'view_or_edit'                  => __( 'View or edit it here', 'wechat-article-importer' ),
 				'create_post_failed'            => __( 'Failed to create the post.', 'wechat-article-importer' ),
 				'create_post_server_error'      => __( 'A server error occurred while creating the post.', 'wechat-article-importer' ),
@@ -129,6 +145,8 @@ function wai_enqueue_admin_scripts( $hook ) {
 }
 
 add_filter( 'tiny_mce_before_init', 'wai_extend_tinymce_for_imported_layouts' );
+// After wpautop(), which runs at the default priority.
+add_filter( 'the_content', 'wai_render_imported_article_content', 11 );
 add_action( 'add_attachment', 'wai_update_attachment_content_md5_meta' );
 add_filter( 'wp_update_attachment_metadata', 'wai_update_attachment_content_md5_meta_on_metadata_update', 10, 2 );
 
@@ -140,7 +158,8 @@ add_filter( 'wp_update_attachment_metadata', 'wai_update_attachment_content_md5_
  * an imported article is opened and saved in the visual editor.
  *
  * A scoped body class is added for imported posts as an integration hook, but the importer does
- * not force a theme-specific editor width. Spacing stability is handled by the stored HTML itself.
+ * not force a theme-specific editor width. The stored HTML keeps WeChat's spacing; where
+ * WordPress's own formatting departs from it on the site, wai_apply_wechat_layout() restores it.
  *
  * @param array<string, mixed> $init TinyMCE init settings.
  * @return array<string, mixed>
@@ -190,11 +209,72 @@ function wai_is_imported_post_for_editor() {
 	}
 
 	$post_id = wai_get_current_admin_post_id();
-	if ( ! $post_id || ! function_exists( 'get_post_meta' ) ) {
-		return false;
-	}
+	return $post_id && wai_is_imported_article( $post_id );
+}
 
-	return '' !== (string) get_post_meta( $post_id, WAI_CONTENT_HASH_META, true );
+/**
+ * @param int $post_id Post ID.
+ * @return bool Whether the post is an imported WeChat article or a translation of
+ *     one. A translation keeps the HTML of the import it was made from.
+ */
+function wai_is_imported_article( $post_id ) {
+	$post_ids   = function_exists( 'pll_get_post_translations' ) ? array_values( pll_get_post_translations( $post_id ) ) : array();
+	$post_ids[] = $post_id;
+	foreach ( array_unique( array_map( 'intval', $post_ids ) ) as $id ) {
+		if ( '' !== (string) get_post_meta( $id, WAI_CONTENT_HASH_META, true ) ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * Lays out an imported article on the site as WeChat does.
+ *
+ * @param string $content Post content, after wpautop().
+ * @return string
+ */
+function wai_render_imported_article_content( $content ) {
+	$post = get_post();
+	if ( ! $post || ! wai_is_imported_article( $post->ID ) ) {
+		return $content;
+	}
+	$content = wai_apply_wechat_layout( $content );
+	return function_exists( 'pll_get_post_language' ) ? wai_localize_site_links( $content, (string) pll_get_post_language( $post->ID ) ) : $content;
+}
+
+/**
+ * Undoes what WordPress's formatting adds to imported WeChat HTML.
+ *
+ * - wpautop() puts a line break after every section tag. Sections side by side,
+ *   such as the slides of a swipe gallery or a label and its text, are inline
+ *   blocks whose widths fill the row, so the space that break makes wraps the
+ *   row: the slides stack, and swiping shows blank space. WeChat's editor writes
+ *   sections with nothing between them, so all of it goes.
+ * - WeChat gives paragraphs no margin (its base style sets p {margin:0}): the
+ *   space between them is the blank lines the import stores, and a theme's
+ *   paragraph margin adds to them. Each paragraph starts its style with
+ *   margin:0, before any margin of its own, which still applies.
+ *
+ * @param string $html Rendered article HTML.
+ * @return string
+ */
+function wai_apply_wechat_layout( $html ) {
+	$html = preg_replace( '/(<\/section>|<section\b[^>]*>)\s+(?=<\/?section\b)/i', '$1', $html );
+	return preg_replace_callback( '/<p(?=[\s>])([^>]*)>/i', 'wai_reset_paragraph_margin', $html );
+}
+
+/**
+ * @param string[] $matches A <p> start tag and its attributes.
+ * @return string The tag, with margin:0 first in its style.
+ */
+function wai_reset_paragraph_margin( $matches ) {
+	$attributes = $matches[1];
+	if ( preg_match( '/\sstyle\s*=\s*["\']/i', $attributes, $style, PREG_OFFSET_CAPTURE ) ) {
+		$value_start = $style[0][1] + strlen( $style[0][0] );
+		return '<p' . substr( $attributes, 0, $value_start ) . 'margin:0;' . substr( $attributes, $value_start ) . '>';
+	}
+	return '<p' . $attributes . ' style="margin:0">';
 }
 
 /**
@@ -444,6 +524,7 @@ function wai_handle_ajax_start_import() {
 	$task_id   = 'wai_' . md5( uniqid( 'task_', true ) );
 	$task_data = array(
 		'source_url'        => $url,
+		'article_key'       => $article['article_key'],
 		'title'             => $article['title'],
 		'content_html'      => $article['content_html'],
 		'post_date_gmt'     => $article['post_date_gmt'],
@@ -532,7 +613,8 @@ function wai_handle_ajax_finish_import() {
 		wp_send_json_error( array( 'error' => __( 'The task has expired or does not exist.', 'wechat-article-importer' ) ) );
 	}
 
-	$post_id = wai_insert_imported_post( $task_data );
+	$link_report = array();
+	$post_id     = wai_insert_imported_post( $task_data, $link_report );
 
 	if ( is_wp_error( $post_id ) ) {
 		if ( ! empty( $task_data['cookie_jar_path'] ) ) {
@@ -550,9 +632,11 @@ function wai_handle_ajax_finish_import() {
 
 	wp_send_json_success(
 		array(
-			'post_id'        => $post_id,
-			'edit_link'      => get_edit_post_link( $post_id, 'raw' ),
-			'unsaved_images' => wai_find_unsaved_images( $task_data ),
+			'post_id'         => $post_id,
+			'edit_link'       => get_edit_post_link( $post_id, 'raw' ),
+			'unsaved_images'  => wai_find_unsaved_images( $task_data ),
+			'site_links'      => $link_report['linked'],
+			'unchecked_links' => $link_report['unchecked'],
 		)
 	);
 }
@@ -610,21 +694,27 @@ function wai_import_wechat_article( $url, $args = array() ) {
 
 	$task_data = array(
 		'source_url'       => $url,
+		'article_key'      => $article['article_key'],
 		'title'            => $article['title'],
 		'content_html'     => $article['content_html'],
 		'post_date_gmt'    => $article['post_date_gmt'],
 		'thumbnail_url'    => $article['thumbnail_url'],
+		'cookie_jar_path'  => $cookie_jar_path,
 		'processed_images' => $processed_images,
 		'post_status'      => isset( $args['post_status'] ) ? sanitize_key( (string) $args['post_status'] ) : 'draft',
 		'post_author'      => isset( $args['post_author'] ) ? (int) $args['post_author'] : get_current_user_id(),
 	);
 
-	$post_id = wai_insert_imported_post( $task_data );
+	$link_report = array();
+	$post_id     = wai_insert_imported_post( $task_data, $link_report );
 	wp_delete_file( $cookie_jar_path );
 
 	if ( ! is_wp_error( $post_id ) ) {
 		foreach ( wai_find_unsaved_images( $task_data ) as $image_url ) {
 			trigger_error( sprintf( 'WeChat Article Importer: post %d has no local copy of %s (%s).', $post_id, $image_url, $image_errors[ $image_url ] ?? 'it was not downloaded' ), E_USER_WARNING );
+		}
+		foreach ( $link_report['unchecked'] as $link_url ) {
+			trigger_error( sprintf( 'WeChat Article Importer: post %d still links to %s, since the article it opens could not be identified.', $post_id, $link_url ), E_USER_WARNING );
 		}
 	}
 
@@ -641,9 +731,10 @@ function wai_create_cookie_jar_path() {
 /**
  * @param string $url             URL to fetch.
  * @param string $cookie_jar_path Cookie jar path.
+ * @param int    $max_bytes       Stop after this many bytes; 0 fetches the whole page.
  * @return string|WP_Error
  */
-function wai_fetch_remote_url( $url, $cookie_jar_path ) {
+function wai_fetch_remote_url( $url, $cookie_jar_path, $max_bytes = 0 ) {
 	$url = wai_normalize_url_attribute( $url );
 	if ( ! wai_is_allowed_article_url( $url ) ) {
 		return new WP_Error( 'wai_invalid_article_url', __( 'Only WeChat Official Account article links from https://mp.weixin.qq.com/ are supported.', 'wechat-article-importer' ) );
@@ -671,11 +762,25 @@ function wai_fetch_remote_url( $url, $cookie_jar_path ) {
 		$options[ CURLOPT_LOW_SPEED_LIMIT ] = 1024;
 		$options[ CURLOPT_LOW_SPEED_TIME ]  = 20;
 	}
+	$head = '';
+	if ( $max_bytes > 0 ) {
+		// Returning less than it was given makes cURL stop with a write error.
+		$options[ CURLOPT_WRITEFUNCTION ] = static function ( $handle, $data ) use ( &$head, $max_bytes ) {
+			$head .= $data;
+			return strlen( $head ) >= $max_bytes ? 0 : strlen( $data );
+		};
+	}
 	curl_setopt_array( $ch, $options );
 	$html      = curl_exec( $ch );
 	$http_code = curl_getinfo( $ch, CURLINFO_HTTP_CODE );
+	$errno     = curl_errno( $ch );
 	$error     = curl_error( $ch );
 	curl_close( $ch );
+	if ( $max_bytes > 0 ) {
+		$stopped = CURLE_WRITE_ERROR === $errno && strlen( $head ) >= $max_bytes;
+		$html    = 0 === $errno || $stopped ? $head : '';
+		$error   = $stopped ? '' : $error;
+	}
 
 	if ( empty( $html ) || ( $http_code && $http_code >= 400 ) ) {
 		$message = $error ? $error : sprintf( 'HTTP Code: %s', $http_code );
@@ -732,6 +837,7 @@ function wai_parse_wechat_article_html( $html ) {
 
 	return array(
 		'title'         => $title,
+		'article_key'   => wai_get_wechat_article_key_from_html( $html ),
 		'content_html'  => $content_html,
 		'post_date_gmt' => $post_date_gmt,
 		'thumbnail_url' => $thumbnail_url,
@@ -814,11 +920,16 @@ function wai_prepare_import_content( $content_html, $processed_images = array() 
 }
 
 /**
- * @param array<string,mixed> $task_data Parsed task data.
+ * @param array<string,mixed>                      $task_data   Parsed task data.
+ * @param array{linked:int,unchecked:string[]}|null $link_report Receives what wai_link_site_articles() reports.
  * @return int|WP_Error
  */
-function wai_insert_imported_post( $task_data ) {
-	$content = wai_prepare_import_content( $task_data['content_html'] ?? '', $task_data['processed_images'] ?? array() );
+function wai_insert_imported_post( $task_data, &$link_report = null ) {
+	$content     = wai_prepare_import_content( $task_data['content_html'] ?? '', $task_data['processed_images'] ?? array() );
+	$article_key = (string) ( $task_data['article_key'] ?? '' );
+	$link_report = wai_link_site_articles( $content, $article_key, (string) $task_data['cookie_jar_path'] );
+	$content     = $link_report['html'];
+	unset( $link_report['html'] );
 
 	$post_data = array(
 		'post_title'   => $task_data['title'] ?? '',
@@ -839,6 +950,9 @@ function wai_insert_imported_post( $task_data ) {
 	if ( ! empty( $task_data['source_url'] ) ) {
 		update_post_meta( $post_id, WAI_SOURCE_URL_META, esc_url_raw( $task_data['source_url'] ) );
 	}
+	if ( '' !== $article_key ) {
+		add_post_meta( $post_id, WAI_ARTICLE_KEY_META, $article_key );
+	}
 	update_post_meta( $post_id, WAI_CONTENT_HASH_META, md5( $content ) );
 
 	$thumbnail_url    = $task_data['thumbnail_url'] ?? '';
@@ -852,6 +966,332 @@ function wai_insert_imported_post( $task_data ) {
 	}
 
 	return $post_id;
+}
+
+/**
+ * Points the links of imported HTML to WeChat articles at this site's copies of
+ * those articles.
+ *
+ * The site's copy of an article is the one published post that holds the
+ * article's key (see wai_get_article_post_id()). Each import records its own
+ * article's key; a link also teaches a key, see wai_match_article_keys().
+ *
+ * @param string $html            Article HTML.
+ * @param string $own_key         Key of the article the HTML is, whose links to itself stay.
+ * @param string $cookie_jar_path Cookie jar for the pages of short links.
+ * @return array{html:string,linked:int,unchecked:string[]} The HTML, how many links now point
+ *     at this site, and the short links whose article could not be read.
+ */
+function wai_link_site_articles( $html, $own_key, $cookie_jar_path ) {
+	$links     = wai_collect_wechat_article_links( $html );
+	$unchecked = wai_identify_short_wechat_links( $links, $cookie_jar_path );
+	foreach ( wai_match_article_keys( $links ) as $key => $post_id ) {
+		add_post_meta( $post_id, WAI_ARTICLE_KEY_META, $key );
+	}
+
+	$urls = array();
+	foreach ( $links as $link ) {
+		$post_id = '' !== $link['key'] && $own_key !== $link['key'] ? wai_get_article_post_id( $link['key'] ) : 0;
+		if ( $post_id ) {
+			$urls[ $link['url'] ] = get_permalink( $post_id );
+		}
+	}
+	$rewritten = wai_replace_link_urls( $html, $urls );
+	return array(
+		'html'      => $rewritten['html'],
+		'linked'    => $rewritten['replaced'],
+		'unchecked' => $unchecked,
+	);
+}
+
+/**
+ * @param string $html HTML.
+ * @return array<int,array{url:string,key:string,title:string}> Each link to a WeChat article, in order:
+ *     its normalized URL, the article key a long-form URL names ('' for a short link), and
+ *     the title its text names (see wai_get_link_title()).
+ */
+function wai_collect_wechat_article_links( $html ) {
+	$links = array();
+	preg_match_all( '#<a\b([^>]*)>(.*?)</a>#is', $html, $anchors, PREG_SET_ORDER );
+	foreach ( $anchors as $anchor ) {
+		$url = wai_get_tag_href( $anchor[1] );
+		$key = wai_get_wechat_article_key_from_url( $url );
+		if ( '' !== $key || wai_is_short_wechat_article_url( $url ) ) {
+			$links[] = array(
+				'url'   => $url,
+				'key'   => $key,
+				'title' => wai_get_link_title( $anchor[2] ),
+			);
+		}
+	}
+	return $links;
+}
+
+/**
+ * @param string $attributes Attributes of an <a> start tag.
+ * @return string Its normalized href, or ''.
+ */
+function wai_get_tag_href( $attributes ) {
+	return preg_match( '/\shref\s*=\s*(["\'])(.*?)\1/is', $attributes, $href ) ? wai_normalize_url_attribute( $href[2] ) : '';
+}
+
+/**
+ * @param string $inner_html Content of a link.
+ * @return string The title the link names: a title it quotes in 《》, or else its whole text.
+ */
+function wai_get_link_title( $inner_html ) {
+	$text = trim( preg_replace( '/[\s\x{a0}]+/u', ' ', html_entity_decode( wp_strip_all_tags( $inner_html ), ENT_QUOTES, 'UTF-8' ) ) );
+	return preg_match( '/《([^》]+)》/u', $text, $quoted ) ? trim( $quoted[1] ) : $text;
+}
+
+/**
+ * The key of a WeChat article, which names it by its account, its message and
+ * its place in the message: "biz:mid:idx".
+ *
+ * @param string $biz Account.
+ * @param string $mid Message.
+ * @param string $idx Place in the message.
+ * @return string The key, or '' when a part is not well formed.
+ */
+function wai_format_wechat_article_key( $biz, $mid, $idx ) {
+	$biz = (string) $biz;
+	$mid = (string) $mid;
+	$idx = (string) $idx;
+	return preg_match( '/^[A-Za-z0-9+\/]+=*$/', $biz ) && ctype_digit( $mid ) && ctype_digit( $idx ) ? $biz . ':' . $mid . ':' . $idx : '';
+}
+
+/**
+ * @param string $url Normalized URL.
+ * @return string The key of the article a long-form link names, /s?__biz=…&mid=…&idx=…, or ''.
+ */
+function wai_get_wechat_article_key_from_url( $url ) {
+	$parts = wai_parse_url( $url );
+	if ( ! is_array( $parts ) || 'mp.weixin.qq.com' !== wai_normalize_host( $parts['host'] ?? '' ) || '/s' !== ( $parts['path'] ?? '' ) ) {
+		return '';
+	}
+	// Not parse_str(), which would read a "+" in the account as a space.
+	$query = array();
+	foreach ( explode( '&', (string) ( $parts['query'] ?? '' ) ) as $pair ) {
+		$pair = explode( '=', $pair, 2 );
+		$query[ rawurldecode( $pair[0] ) ] = rawurldecode( $pair[1] ?? '' );
+	}
+	return wai_format_wechat_article_key( $query['__biz'] ?? '', $query['mid'] ?? '', $query['idx'] ?? '' );
+}
+
+/**
+ * @param string $url Normalized URL.
+ * @return bool Whether the URL is a short WeChat article link, /s/<token>.
+ */
+function wai_is_short_wechat_article_url( $url ) {
+	$parts = wai_parse_url( $url );
+	return is_array( $parts )
+		&& 'mp.weixin.qq.com' === wai_normalize_host( $parts['host'] ?? '' )
+		&& 1 === preg_match( '#^/s/[A-Za-z0-9_-]+$#', (string) ( $parts['path'] ?? '' ) );
+}
+
+/**
+ * @param string $html A WeChat article page, or its first WAI_ARTICLE_HEAD_BYTES.
+ * @return string The key of the article the page shows, or ''. The page states it
+ *     in its first few kilobytes (biz: "…", mid: "…", idx: "…") and again later.
+ */
+function wai_get_wechat_article_key_from_html( $html ) {
+	$parts = array();
+	foreach ( array( 'biz' => '[A-Za-z0-9+\/]+=*', 'mid' => '\d+', 'idx' => '\d+' ) as $name => $pattern ) {
+		if ( ! preg_match( '/\b' . $name . '\s*[:=]\s*"(' . $pattern . ')"/', (string) $html, $match ) ) {
+			return '';
+		}
+		$parts[] = $match[1];
+	}
+	return wai_format_wechat_article_key( $parts[0], $parts[1], $parts[2] );
+}
+
+/**
+ * Gives each short link the key of the article it opens: the key of the
+ * imported post whose source it is, or else the key its page states. A page is
+ * fetched once per request.
+ *
+ * @param array<int,array{url:string,key:string,title:string}> $links           Links; short ones get their key.
+ * @param string                                                $cookie_jar_path Cookie jar.
+ * @param callable                                              $fetch           Fetches a page, as wai_fetch_remote_url() does.
+ * @return string[] Short links whose article could not be read; WeChat may refuse the page.
+ */
+function wai_identify_short_wechat_links( array &$links, $cookie_jar_path, $fetch = 'wai_fetch_remote_url' ) {
+	static $keys = array();
+	$unchecked   = array();
+	foreach ( $links as $index => $link ) {
+		if ( '' !== $link['key'] ) {
+			continue;
+		}
+		$url = $link['url'];
+		if ( ! isset( $keys[ $url ] ) ) {
+			$keys[ $url ] = '';
+			$sources      = get_posts(
+				array(
+					'post_type'      => 'any',
+					'post_status'    => 'any',
+					'meta_key'       => WAI_SOURCE_URL_META,
+					'meta_value'     => $url,
+					'fields'         => 'ids',
+					'posts_per_page' => 1,
+					'lang'           => '',
+				)
+			);
+			if ( $sources ) {
+				$keys[ $url ] = (string) get_post_meta( $sources[0], WAI_ARTICLE_KEY_META, true );
+			}
+			if ( '' === $keys[ $url ] ) {
+				$head = call_user_func( $fetch, $url, $cookie_jar_path, WAI_ARTICLE_HEAD_BYTES );
+				$keys[ $url ] = is_wp_error( $head ) ? '' : wai_get_wechat_article_key_from_html( $head );
+			}
+		}
+		$links[ $index ]['key'] = $keys[ $url ];
+		if ( '' === $keys[ $url ] ) {
+			$unchecked[ $url ] = $url;
+		}
+	}
+	return array_values( $unchecked );
+}
+
+/**
+ * Learns article keys from links: a link to an article whose key no post holds
+ * teaches that key to the published post whose title is exactly the link's
+ * title, when it is the only post with that title and the other links to the
+ * article name no other post.
+ *
+ * @param array<int,array{url:string,key:string,title:string}> $links Links.
+ * @return array<string,int> Key => post that may record it.
+ */
+function wai_match_article_keys( array $links ) {
+	$named = array();
+	foreach ( $links as $link ) {
+		if ( '' === $link['key'] || '' === $link['title'] ) {
+			continue;
+		}
+		$post_id = wai_get_post_id_by_title( $link['title'] );
+		if ( $post_id ) {
+			$named[ $link['key'] ][ $post_id ] = true;
+		}
+	}
+
+	$matches = array();
+	foreach ( $named as $key => $post_ids ) {
+		if ( 1 === count( $post_ids ) && array() === wai_get_article_post_ids( $key, 'any' ) ) {
+			$matches[ $key ] = (int) key( $post_ids );
+		}
+	}
+	return $matches;
+}
+
+/**
+ * @param string $title Title.
+ * @return int The only published post with exactly this title, or 0.
+ */
+function wai_get_post_id_by_title( $title ) {
+	static $post_ids = array();
+	if ( ! isset( $post_ids[ $title ] ) ) {
+		$matches            = get_posts(
+			array(
+				'post_type'      => 'post',
+				'post_status'    => 'publish',
+				'title'          => $title,
+				'fields'         => 'ids',
+				'posts_per_page' => 2,
+				'lang'           => '',
+			)
+		);
+		$post_ids[ $title ] = 1 === count( $matches ) ? (int) $matches[0] : 0;
+	}
+	return $post_ids[ $title ];
+}
+
+/**
+ * @param string $key         Article key.
+ * @param string $post_status Status to look for.
+ * @return int[] Posts that hold the key.
+ */
+function wai_get_article_post_ids( $key, $post_status ) {
+	return array_map(
+		'intval',
+		get_posts(
+			array(
+				'post_type'      => 'any',
+				'post_status'    => $post_status,
+				'meta_key'       => WAI_ARTICLE_KEY_META,
+				'meta_value'     => $key,
+				'fields'         => 'ids',
+				'posts_per_page' => -1,
+				'lang'           => '',
+			)
+		)
+	);
+}
+
+/**
+ * @param string $key Article key.
+ * @return int This site's copy of the article: the one published post that holds its key, or 0.
+ *     Two published posts that hold one key are two copies of an article, and neither is chosen.
+ */
+function wai_get_article_post_id( $key ) {
+	$post_ids = wai_get_article_post_ids( $key, 'publish' );
+	return 1 === count( $post_ids ) ? $post_ids[0] : 0;
+}
+
+/**
+ * @param string               $html HTML.
+ * @param array<string,string> $urls Normalized link URL => URL it now points to.
+ * @return array{html:string,replaced:int} The HTML, and how many hrefs changed.
+ */
+function wai_replace_link_urls( $html, array $urls ) {
+	$replaced = 0;
+	if ( $urls ) {
+		$html = preg_replace_callback(
+			'/<a\b[^>]*>/i',
+			static function ( $tag ) use ( $urls, &$replaced ) {
+				$url = wai_get_tag_href( $tag[0] );
+				if ( ! isset( $urls[ $url ] ) ) {
+					return $tag[0];
+				}
+				++$replaced;
+				return preg_replace( '/(\shref\s*=\s*)(["\']).*?\2/is', '$1"' . str_replace( array( '\\', '$' ), array( '\\\\', '\\$' ), esc_url( $urls[ $url ] ) ) . '"', $tag[0], 1 );
+			},
+			$html
+		);
+	}
+	return array(
+		'html'     => $html,
+		'replaced' => $replaced,
+	);
+}
+
+/**
+ * Points links to this site's posts at their published translations in a
+ * language. A translation keeps its original's links, which point at posts in
+ * the original's language.
+ *
+ * @param string $html     HTML.
+ * @param string $language Polylang language slug.
+ * @return string
+ */
+function wai_localize_site_links( $html, $language ) {
+	if ( '' === $language || ! function_exists( 'pll_get_post' ) ) {
+		return $html;
+	}
+	$site_host = wai_normalize_host( (string) wai_parse_url( home_url(), PHP_URL_HOST ) );
+	preg_match_all( '/<a\b([^>]*)>/i', $html, $tags );
+	$urls = array();
+	foreach ( array_unique( array_map( 'wai_get_tag_href', $tags[1] ) ) as $url ) {
+		$parts = wai_parse_url( $url );
+		// A query may name something other than the post, so only plain post links change.
+		if ( ! is_array( $parts ) || $site_host !== wai_normalize_host( $parts['host'] ?? '' ) || isset( $parts['query'] ) ) {
+			continue;
+		}
+		$post_id     = url_to_postid( $url );
+		$translation = $post_id ? (int) pll_get_post( $post_id, $language ) : 0;
+		if ( $translation && $translation !== $post_id && 'publish' === get_post_status( $translation ) ) {
+			$urls[ $url ] = get_permalink( $translation ) . ( isset( $parts['fragment'] ) ? '#' . $parts['fragment'] : '' );
+		}
+	}
+	return wai_replace_link_urls( $html, $urls )['html'];
 }
 
 /**
@@ -1087,6 +1527,12 @@ function wai_remove_wechat_only_elements( DOMDocument $doc, DOMXPath $xpath ) {
 }
 
 /**
+ * Replaces each empty SVG with a marker that takes its place in the layout.
+ *
+ * WeChat templates hold an empty box open with an SVG such as
+ * float:left;width:0;line-height:0. A floated one makes no line, so its marker
+ * makes none either; an inline one makes a line box, and so does its marker.
+ *
  * @param DOMDocument $doc Document.
  * @return void
  */
@@ -1096,10 +1542,25 @@ function wai_replace_placeholder_svgs( DOMDocument $doc ) {
 		if ( ! wai_is_placeholder_svg( $svg ) ) {
 			continue;
 		}
-		$placeholder = $doc->createElement( 'span', html_entity_decode( '&nbsp;', ENT_QUOTES, 'UTF-8' ) );
-		$placeholder->setAttribute( 'style', 'display:inline-block;width:0;height:0;overflow:hidden;line-height:0;vertical-align:top;' );
-		$svg->parentNode->replaceChild( $placeholder, $svg );
+		$floats = false;
+		foreach ( wai_parse_style_declarations( $svg->getAttribute( 'style' ) ) as $declaration ) {
+			if ( 'float' === $declaration['property'] ) {
+				$floats = in_array( strtolower( trim( preg_replace( '/!\s*important$/i', '', $declaration['value'] ) ) ), array( 'left', 'right' ), true );
+			}
+		}
+		$svg->parentNode->replaceChild( wai_create_blank_marker( $doc, $floats ? WAI_NO_LINE_MARKER_STYLE : WAI_BLOCK_LINE_MARKER_STYLE ), $svg );
 	}
+}
+
+/**
+ * @param DOMDocument $doc   Document.
+ * @param string      $style One of the marker styles.
+ * @return DOMElement A marker: a span holding a non-breaking space.
+ */
+function wai_create_blank_marker( DOMDocument $doc, $style ) {
+	$marker = $doc->createElement( 'span', html_entity_decode( '&nbsp;', ENT_QUOTES, 'UTF-8' ) );
+	$marker->setAttribute( 'style', $style );
+	return $marker;
 }
 
 /**
@@ -1145,8 +1606,9 @@ function wai_clean_dom_tree( DOMDocument $doc ) {
  * Removes theme-owned typography from every inline style, top down, so each element
  * knows which inheritable properties its ancestors keep.
  *
- * @param DOMNode                                $node      Parent node.
- * @param array{font-size:bool,line-height:bool} $inherited What the node's ancestors keep.
+ * @param DOMNode                                                        $node      Parent node.
+ * @param array{font-size:bool,line-height:bool,fixed-line-height:bool} $inherited What the node's
+ *     ancestors keep, see wai_remove_site_typography().
  * @return void
  */
 function wai_remove_site_typography_from_tree( DOMNode $node, array $inherited ) {
@@ -1176,8 +1638,14 @@ function wai_remove_site_typography_from_tree( DOMNode $node, array $inherited )
  * removed only where the inherited theme value can take its place:
  *
  * - font-family, always.
- * - font-size, when it is a body text size (14-18px) and no ancestor keeps a
- *   size, so the text gets the article size rather than a caption size.
+ * - font-size, when it is a body text size (14-18px), no ancestor keeps a
+ *   size, and the nearest ancestor that keeps a line-height keeps text
+ *   spacing, if any does. The text then gets the article size rather than a
+ *   caption size. Inside a box whose line-height is not text spacing, such as
+ *   an image wrapper's line-height:0, the theme's spacing cannot reach the
+ *   text, which keeps WeChat's spacing; it keeps the size that spacing was set
+ *   for too, or the lines under the article size would be spaced further apart
+ *   than either WeChat or the theme spaces them.
  * - line-height, when it is text spacing (1.5-2.5, unitless or em), the
  *   element keeps no height that the spacing centres text in, and neither the
  *   element nor an ancestor keeps a size or a line-height (such as an image
@@ -1189,10 +1657,11 @@ function wai_remove_site_typography_from_tree( DOMNode $node, array $inherited )
  * priority. Letter spacing and justified alignment stay: they suit Chinese
  * text, and a theme can override them for other languages with !important.
  *
- * @param string                                 $style     Inline CSS.
- * @param array{font-size:bool,line-height:bool} $inherited Whether an ancestor keeps each property.
- * @return array{style:string,inherited:array{font-size:bool,line-height:bool}} The remaining CSS,
- *     unchanged when nothing is removed, and what the element's children inherit.
+ * @param string                                                         $style     Inline CSS.
+ * @param array{font-size:bool,line-height:bool,fixed-line-height:bool} $inherited Whether an ancestor keeps
+ *     each property, and whether the nearest one that keeps a line-height keeps one that is not text spacing.
+ * @return array{style:string,inherited:array{font-size:bool,line-height:bool,fixed-line-height:bool}}
+ *     The remaining CSS, unchanged when nothing is removed, and what the element's children inherit.
  */
 function wai_remove_site_typography( $style, array $inherited ) {
 	$declarations = wai_parse_style_declarations( $style );
@@ -1205,8 +1674,9 @@ function wai_remove_site_typography( $style, array $inherited ) {
 		return array(
 			'style'     => $style,
 			'inherited' => array(
-				'font-size'   => true,
-				'line-height' => true,
+				'font-size'         => true,
+				'line-height'       => true,
+				'fixed-line-height' => false,
 			),
 		);
 	}
@@ -1217,7 +1687,7 @@ function wai_remove_site_typography( $style, array $inherited ) {
 		if ( 'font-family' === $declaration['property'] ) {
 			$removed[ $index ] = true;
 		} elseif ( 'font-size' === $declaration['property'] ) {
-			if ( 1 === $counts['font-size'] && ! $inherited['font-size'] && wai_is_body_font_size( $declaration['value'] ) ) {
+			if ( 1 === $counts['font-size'] && ! $inherited['font-size'] && ! $inherited['fixed-line-height'] && wai_is_body_font_size( $declaration['value'] ) ) {
 				$removed[ $index ] = true;
 			} else {
 				$keeps_font_size = true;
@@ -1226,6 +1696,7 @@ function wai_remove_site_typography( $style, array $inherited ) {
 	}
 
 	$keeps_line_height = false;
+	$fixed_line_height = $inherited['fixed-line-height'];
 	foreach ( $declarations as $index => $declaration ) {
 		if ( 'line-height' !== $declaration['property'] ) {
 			continue;
@@ -1241,12 +1712,14 @@ function wai_remove_site_typography( $style, array $inherited ) {
 			$removed[ $index ] = true;
 		} else {
 			$keeps_line_height = true;
+			$fixed_line_height = ! wai_is_text_line_height( $declaration['value'] );
 		}
 	}
 
 	$children_inherit = array(
-		'font-size'   => $inherited['font-size'] || $keeps_font_size,
-		'line-height' => $inherited['line-height'] || $keeps_line_height,
+		'font-size'         => $inherited['font-size'] || $keeps_font_size,
+		'line-height'       => $inherited['line-height'] || $keeps_line_height,
+		'fixed-line-height' => $fixed_line_height,
 	);
 	if ( empty( $removed ) ) {
 		return array(
@@ -2024,6 +2497,13 @@ function wai_clean_class_attribute( $class ) {
  * Replaces the content of blank blocks with editor-stable markers, one per
  * line, so they keep their number of lines.
  *
+ * WeChat layouts use blank paragraphs and sections as vertical rhythm, and
+ * empty styled sections as rules, bars and spacers. An editor discards an empty
+ * block, or a block of breaks alone, so each blank block gets a zero-size span
+ * holding a non-breaking space. A line marker sits in a line box, so the block
+ * keeps its lines; a block that shows no line, a box whose own height, border
+ * or background is all it shows, gets one floated marker, which makes no line.
+ *
  * Line breaks go only between markers. wpautop() turns two breaks in a row
  * into a paragraph break and drops a break right after a block tag, and
  * editors drop a trailing break, so a block of breaks alone loses its lines.
@@ -2042,11 +2522,16 @@ function wai_normalize_blank_blocks( DOMDocument $doc ) {
 			while ( $node->firstChild ) {
 				$node->removeChild( $node->firstChild );
 			}
+			if ( 0 === $lines ) {
+				$node->appendChild( wai_create_blank_marker( $doc, WAI_NO_LINE_MARKER_STYLE ) );
+				continue;
+			}
+			$line_style = 'p' === strtolower( $node->tagName ) ? WAI_PARAGRAPH_LINE_MARKER_STYLE : WAI_BLOCK_LINE_MARKER_STYLE;
 			for ( $i = 0; $i < $lines; $i++ ) {
 				if ( $i > 0 ) {
 					$node->appendChild( $doc->createElement( 'br' ) );
 				}
-				wai_append_blank_block_marker( $doc, $node );
+				$node->appendChild( wai_create_blank_marker( $doc, $line_style ) );
 			}
 		}
 	}
@@ -2054,8 +2539,10 @@ function wai_normalize_blank_blocks( DOMDocument $doc ) {
 
 /**
  * @param DOMElement $element A blank block: line breaks, white space and markers.
- * @return int Lines the block shows: one per line break, one more when a
- *     marker or a non-breaking space follows the last break, and at least one.
+ * @return int Lines the block shows: one per line break, and one more when a
+ *     non-breaking space or a line marker follows the last break. A paragraph
+ *     shows at least one, since WeChat gives every paragraph a height of at
+ *     least 1em; another block shows none when it holds no break or space.
  */
 function wai_blank_block_line_count( DOMElement $element ) {
 	$breaks    = 0;
@@ -2065,35 +2552,13 @@ function wai_blank_block_line_count( DOMElement $element ) {
 		if ( XML_ELEMENT_NODE === $node->nodeType ) {
 			++$breaks;
 			$open_line = false;
-		} elseif ( '' !== trim( $node->nodeValue ) ) {
-			// Collapsible white space makes no line; a non-breaking space does.
+		} elseif ( '' !== trim( $node->nodeValue ) && ! wai_is_no_line_marker_span( $node->parentNode ) ) {
+			// Collapsible white space makes no line; a non-breaking space does,
+			// unless it is inside a floated marker.
 			$open_line = true;
 		}
 	}
-	return max( 1, $breaks + ( $open_line ? 1 : 0 ) );
-}
-
-/**
- * Adds a tiny real child to visual spacer blocks so WordPress editors do not discard them.
- *
- * WeChat layouts frequently use blank paragraphs as intentional vertical rhythm. A bare
- * non-breaking space can be treated as an empty paragraph by editor preprocessing, so store
- * a styled inline marker instead. Paragraph spacers keep a line box; non-paragraph visual
- * blocks get a zero-size marker so their explicit height/background/border styles remain in
- * control.
- *
- * @param DOMDocument $doc Document.
- * @param DOMElement  $element Element to mark.
- * @return void
- */
-function wai_append_blank_block_marker( DOMDocument $doc, DOMElement $element ) {
-	$marker = $doc->createElement( 'span', html_entity_decode( '&nbsp;', ENT_QUOTES, 'UTF-8' ) );
-	if ( 'p' === strtolower( $element->tagName ) ) {
-		$marker->setAttribute( 'style', 'display:inline-block;width:0;height:0;line-height:0;vertical-align:baseline;overflow:hidden;' );
-	} else {
-		$marker->setAttribute( 'style', 'display:inline-block;width:0;height:0;overflow:hidden;line-height:0;vertical-align:top;' );
-	}
-	$element->appendChild( $marker );
+	return max( 'p' === strtolower( $element->tagName ) ? 1 : 0, $breaks + ( $open_line ? 1 : 0 ) );
 }
 
 /**
@@ -2164,10 +2629,20 @@ function wai_is_blank_block_marker_span( DOMElement $span ) {
 	}
 
 	$style = strtolower( preg_replace( '/\s+/', '', $span->getAttribute( 'style' ) ) );
-	return false !== strpos( $style, 'display:inline-block' )
+	return ( false !== strpos( $style, 'display:inline-block' ) || false !== strpos( $style, 'float:left' ) )
 		&& false !== strpos( $style, 'width:0' )
 		&& false !== strpos( $style, 'overflow:hidden' )
 		&& ( false !== strpos( $style, 'height:0' ) || false !== strpos( $style, 'min-height:1em' ) );
+}
+
+/**
+ * @param DOMNode|null $node Node.
+ * @return bool Whether the node is a floated marker, which makes no line.
+ */
+function wai_is_no_line_marker_span( $node ) {
+	return $node instanceof DOMElement
+		&& wai_is_blank_block_marker_span( $node )
+		&& false !== strpos( strtolower( preg_replace( '/\s+/', '', $node->getAttribute( 'style' ) ) ), 'float:left' );
 }
 
 /**
